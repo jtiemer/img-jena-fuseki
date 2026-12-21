@@ -152,10 +152,11 @@ def test_build_image_dry_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Cap
     assert "pgfuseki:latest" not in out
 
     # Release builds advance `:latest`.
+    expected_version = image.read_project_version(common.find_repo_root())
     rc_rel = cli.main(["image", "build", "--release", "--fuseki-version", "6.4.0", "--dry-run"])
     assert rc_rel == 0
     out_rel = capsys.readouterr().out
-    assert "podman tag pgfuseki:0.1.17 pgfuseki:latest" in out_rel
+    assert f"podman tag pgfuseki:{expected_version} pgfuseki:latest" in out_rel
 
 
 def test_prune_images_respects_runtime_and_removes_dangling(monkeypatch: pytest.MonkeyPatch) -> None:

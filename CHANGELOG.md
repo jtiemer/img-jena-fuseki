@@ -8,6 +8,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 
 - Repo-local Python development CLI (`uv run pgfuseki`) reusing core helpers from `llama-handler`:
@@ -30,6 +32,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   (`tests/capabilities.yaml` -> `$GITHUB_STEP_SUMMARY`) (#90, #99).
 - Full-history Gitleaks CI job, SHA-pinned GitHub Actions, manual `.github/workflows/release.yml`,
   Dependabot grouped PRs, `uv`/`ruff`/`ty` tooling, and `.cz.toml == pyproject.toml` version parity checks (#77, #86, #101).
+- Multi-arch OCI index digest pinning (`@sha256:...`) for `eclipse-temurin:25-jdk-alpine` and `alpine:3.25`,
+  standard `org.opencontainers.image.*` labels + `io.github.jtiemer.fuseki.version`, and `/$/ping` `HEALTHCHECK` (#71).
+- Immutable multi-arch (`linux/amd64` + `linux/arm64`) GHCR release publishing (`ghcr.io/jtiemer/pgfuseki`), GitHub
+  SLSA build provenance (`actions/attest-build-provenance`), 3-tier tagging contract, and `SECURITY.md` (#126).
 
 ### Changed
 
@@ -61,6 +67,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Expanded Apache Shiro RBAC to three default roles/users (`admin`, `rw_user`, `ro_user`), separating dataset
   read/write (`rw_user`) from control-plane `/$/**` administration (`admin`), renaming `reader` -> `ro_user`, and
   extending the `entrypoint.sh` fail-closed startup guard to all three shipped hashes (#113).
+- Replaced hardcoded `-Xms512m -Xmx1g` `JVM_ARGS` defaults with container-aware
+  `-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0` and configured Conventional Commit prefixes
+  (`fix(deps)` / `chore(deps)`) in `.github/dependabot.yml` (#71).
 
 ### Fixed
 
@@ -81,6 +90,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Fixed `docs/operations/runbook.md` Lucene verification steps to insert and query indexed `rdfs:label` (#75, #99).
 - Qualified `Dockerfile` base image references (`docker.io/library/...`) for Podman compatibility without a
   permissive `registries.conf` short-name table (#105).
+- Fixed `pgf` alias self-collision false positives on symlinked `.venv` Python executables and applied consistent
+  TTY-aware ANSI styling across CLI commands (#111).
+- Added strictly fingerprint-scoped `.gitleaksignore` for 6 verified historical dev-placeholder findings surfaced by
+  full-history `workflow_dispatch` scans (#123).
 
 ### Removed
 
@@ -168,7 +181,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   search, read-only root filesystem, Apache Shiro HTTP Basic auth, log4j2 structured logging, CI pipeline,
   and initial documentation.
 
-[Unreleased]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.1.10...v0.2.0
 [0.1.10]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.1.0...v0.1.10
 [0.1.0]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.0.7...v0.1.0
 [0.0.7]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.0.6...v0.0.7
