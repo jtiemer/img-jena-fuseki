@@ -154,3 +154,67 @@ def test_data_load_mounts_rdf_file_readonly(tmp_path: Path, monkeypatch: pytest.
     assert f"{sample_rdf.resolve()}:/import/sample.ttl:ro" in calls[0]
     assert "tdb2.tdbloader" in calls[0]
     assert "/import/sample.ttl" in calls[0]
+
+
+def test_data_tool_restarts_dev_container_even_when_tdb2_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(dev, "image_exists", lambda _ref, runtime=None: True)
+    monkeypatch.setattr(dev, "volume_exists", lambda _vol, runtime=None: True)
+    monkeypatch.setattr(dev, "container_running", lambda _name, runtime=None: True)
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if "tdb2.tdbcompact" in cmd:
+            raise SystemExit(2)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dev, "run_cmd", fake_run)
+
+    with pytest.raises(SystemExit) as excinfo:
+        dev.data_compact(tag="0.1.17-abc", runtime="docker")
+    assert excinfo.value.code == 2
+    assert calls[0] == ["docker", "stop", "fuseki-dev"]
+    assert calls[-1] == ["docker", "start", "fuseki-dev"]
+
+
+def test_dev_delete_preserves_volume_unless_purge_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(dev, "container_exists", lambda _name, runtime=None: True)
+    monkeypatch.setattr(dev, "volume_exists", lambda _vol, runtime=None: True)
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        dev,
+        "run_cmd",
+        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+
+    assert dev.dev_delete(purge_volume=False, runtime="docker") == 0
+    assert calls == [["docker", "rm", "-f", "fuseki-dev"]]
+
+    calls.clear()
+    assert dev.dev_delete(purge_volume=True, runtime="docker") == 0
+    assert calls == [
+        ["docker", "rm", "-f", "fuseki-dev"],
+        ["docker", "volume", "rm", "-f", "fuseki-dev-data"],
+    ]
+
+
+def test_dev_create_collision_respects_upgrade_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(dev, "container_exists", lambda _name, runtime=None: True)
+
+    upgraded: list[bool] = []
+    monkeypatch.setattr(dev, "dev_upgrade", lambda **kw: upgraded.append(True) or 0)
+
+    assert dev.dev_create(upgrade_if_exists=False, runtime="docker") == 0
+    assert upgraded == []
+    assert "already exists" in capsys.readouterr().out
+
+    assert dev.dev_create(upgrade_if_exists=True, runtime="docker") == 0
+    assert upgraded == [True]

@@ -5,7 +5,7 @@ respectable, fully accounted-for arrangement.
 
 ## Technology Stack
 
-- **Runtime Base**: `alpine:3.24` with a custom minimal JRE built via `jlink`/`jdeps` from `eclipse-temurin:25-jdk-alpine`.
+- **Runtime Base**: `alpine:3.25` with a custom minimal JRE built via `jlink`/`jdeps` from `eclipse-temurin:25-jdk-alpine`.
 - **Database Engine**: Apache Jena / Fuseki (TDB2 storage) with bundled Jena CLI tools.
 - **Search Engine**: Apache Lucene (integrated via `jena-text`).
 - **Security**: Apache Shiro (HTTP Basic authentication, salted `PasswordMatcher` credentials, RBAC, fail-closed default credential guard).
@@ -23,7 +23,7 @@ respectable, fully accounted-for arrangement.
 4. Runs `jdeps` against all JARs to identify required JDK modules, then `jlink` to assemble a minimal custom JRE
    (`/custom-jre`) with `--strip-debug`, `--no-man-pages`, `--no-header-files`, `--compress=2`.
 
-### Stage 2: Runtime (`alpine:3.24`)
+### Stage 2: Runtime (`alpine:3.25`)
 
 1. Propagates any validated corporate CA certificates from Stage 1 and installs minimal system utilities
    (`ca-certificates`, `tzdata`, `bash`, `curl`).
@@ -38,8 +38,8 @@ respectable, fully accounted-for arrangement.
     - `/fuseki/data` — persistent database volume.
     - `/fuseki/run` — ephemeral `tmpfs` for runtime state and Shiro symlink.
     - `/tmp` — ephemeral `tmpfs` for JVM temporary allocations.
-- **Multi-Stage Isolation**: Build tools (`curl`, `tar`, `binutils`, `findutils`, full JDK) remain in Stage 1. The
-  runtime image contains only the custom JRE, Fuseki, and Jena CLI binaries.
+- **Multi-Stage Isolation**: Build tools (`tar`, `binutils`, `findutils`, full JDK) remain in Stage 1. The runtime
+  image contains only the custom JRE, Fuseki, Jena CLI binaries, and minimal runtime utilities.
 - **CVE Scanning**: Trivy scans the built image in CI (CRITICAL/HIGH, unfixed ignored). Alpine packages upgraded in
   both stages.
 

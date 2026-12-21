@@ -48,7 +48,7 @@ Expected: `count = 0`.
 ```bash
 curl -fsS -u admin:change-me -X POST \
   "http://localhost:3030/default/update" \
-  --data-urlencode "update=PREFIX ex: <http://example.org/> INSERT DATA { ex:item1 ex:name \"Test Item\" . }"
+  --data-urlencode "update=PREFIX ex: <http://example.org/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { ex:item1 rdfs:label \"Test Item\" . }"
 ```
 
 ### 7. Query the triple
@@ -57,7 +57,7 @@ curl -fsS -u admin:change-me -X POST \
 curl -fsS -u admin:change-me \
   -H "Accept: application/sparql-results+json" \
   -G "http://localhost:3030/default/query" \
-  --data-urlencode "query=PREFIX ex: <http://example.org/> SELECT ?name WHERE { ?s ex:name ?name }"
+  --data-urlencode "query=PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?label WHERE { ?s rdfs:label ?label }"
 ```
 
 Expected: JSON containing `Test Item`.
@@ -82,7 +82,7 @@ uv run pgfuseki dev restart
 curl -fsS -u admin:change-me \
   -H "Accept: application/sparql-results+json" \
   -G "http://localhost:3030/default/query" \
-  --data-urlencode "query=PREFIX ex: <http://example.org/> SELECT ?name WHERE { ?s ex:name ?name }"
+  --data-urlencode "query=PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?label WHERE { ?s rdfs:label ?label }"
 ```
 
 Expected: `Test Item` still returned, none the worse for the interruption.

@@ -22,7 +22,7 @@ All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not 
 
 - TDB2 dataset: `/fuseki/data/default`.
 - Lucene index: `/fuseki/data/default-lucene`.
-- Default dev volume: `${CONTAINER_NAME}-dev-data` (created by `manage-container.sh create dev`).
+- Default dev volume: `${CONTAINER_NAME}-dev-data` (created by `uv run pgfuseki dev create`).
 
 Inspect volume:
 
@@ -37,7 +37,7 @@ docker volume inspect fuseki-dev-data
 The container bundles `tdb2.tdbbackup`. Stop the server first (TDB2 forbids concurrent JVM access):
 
 ```bash
-bash scripts/manage-container.sh stop dev
+uv run pgfuseki dev stop
 docker run --rm --entrypoint tdb2.tdbbackup -v fuseki-dev-data:/fuseki/data pgfuseki:latest \
   --loc=/fuseki/data/default
 ```
@@ -160,7 +160,7 @@ docker run -d \
   -v fuseki-dev-data:/fuseki/data \
   -v /path/to/config:/fuseki/config:ro \
   -p 3030:3030 \
-  fuseki:latest
+  pgfuseki:latest
 ```
 
 ## Capacity Planning

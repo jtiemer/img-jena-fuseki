@@ -1,17 +1,19 @@
 # Apache Jena/Fuseki Database Service (container image)
 
 > *It wears a shirt and a tie. Clearly, it must be enterprise-grade.*
+>
+> Is this the best Fuseki image since sliced bread? No. Can it tie its own shoelaces? Also no. Does it look respectable
+> with its shirt and tie? Strictly speaking, no, but to the casual observer it will totally pass as a professional,
+> enterprise-grade container image.
 
-Is this the best Fuseki image since sliced bread? No. Can it tie its own shoelaces? Also no. Does it look respectable
-with its shirt and tie? Strictly speaking, no, but to the casual observer it will totally pass as professional,
-enterprise-grade software.
+---
 
 A container image packaging [Apache Jena/Fuseki](https://jena.apache.org/documentation/fuseki2/index.html) with
 embedded Lucene fulltext search, Apache Shiro authentication, Apache Jena CLI tools, and persistent TDB2 storage.
 Compatible with Docker and Podman. Preconfigured for immediate development use; production deployments override
 configuration via volume mounts.
 
-The image uses a custom minimal JRE built with `jlink`/`jdeps` on an `alpine:3.24` base, reducing the total image size
+The image uses a custom minimal JRE built with `jlink`/`jdeps` on an `alpine:3.25` base, reducing the total image size
 to ~167 MB while retaining full Fuseki, Lucene, and Jena CLI tool functionality. Nothing essential has been removed;
 the process is merely quiet between requests.
 
@@ -34,7 +36,7 @@ The image ships with:
   unless `ALLOW_DEFAULT_CREDENTIALS=true` is explicitly set for local development):
     * `admin` / `change-me` (unrestricted)
     * `reader` / `change-me` (read-only: query, GSP read, SHACL validation)
-* Console and structured JSON logging via log4j2
+* Console and structured JSON logging via log4j2 (`Console` plain text and `ConsoleJson` single-line JSON)
 * Security defaults:
     * Read-only root filesystem (`--read-only`)
     * Non-privileged user `fuseki` (UID 10001, GID 10001)
@@ -42,27 +44,22 @@ The image ships with:
 
 ## Documentation
 
-| Document                                                        | Contents                                                                     |
-|-----------------------------------------------------------------|------------------------------------------------------------------------------|
-| [docs/architecture/overview.md](docs/architecture/overview.md)  | Technology stack, security model, environment variables, API endpoints       |
-| [docs/development/guide.md](docs/development/guide.md)          | Project structure, build/run workflows, pre-commit hooks, CI pipeline        |
-| [docs/operations/operations.md](docs/operations/operations.md)  | Health checks, logging, backup/restore, authentication, hardening, CLI tools |
-| [docs/operations/runbook.md](docs/operations/runbook.md)        | Step-by-step local setup, verification commands, troubleshooting             |
-| [ROADMAP.md](ROADMAP.md)                                        | Feature status and priorities                                                |
-| [CHANGELOG.md](CHANGELOG.md)                                    | Version history                                                              |
-| [CONTRIBUTING.md](CONTRIBUTING.md)                              | Contribution rules, branch naming, commit conventions                        |
+| Document                                                       | Contents                                                                     |
+|----------------------------------------------------------------|------------------------------------------------------------------------------|
+| [docs/architecture/overview.md](docs/architecture/overview.md) | Technology stack, security model, environment variables, API endpoints       |
+| [docs/development/guide.md](docs/development/guide.md)         | Project structure, build/run workflows, pre-commit hooks, CI pipeline        |
+| [docs/operations/operations.md](docs/operations/operations.md) | Health checks, logging, backup/restore, authentication, hardening, CLI tools |
+| [docs/operations/runbook.md](docs/operations/runbook.md)       | Step-by-step local setup, verification commands, troubleshooting             |
+| [docs/ROADMAP.md](docs/ROADMAP.md)                             | Feature status, horizons, and linked GitHub issues                           |
+| [CHANGELOG.md](CHANGELOG.md)                                   | Version history (Keep a Changelog)                                           |
+| [CONTRIBUTING.md](CONTRIBUTING.md)                             | Contribution rules, branch naming, commit conventions                        |
 
 ---
 
 ## Quickstart
 
-Pull the image:
-
-```bash
-podman pull fake-registry.azurecr.io/fuseki:0.1.0
-```
-
-Run with a data volume and read-only root filesystem:
+Run an image built from source (or pulled from your own registry `<your-registry>/pgfuseki:<tag>`) with a persistent
+data volume, read-only root filesystem, and a custom `shiro.ini`:
 
 ```bash
 podman run -d \
@@ -73,51 +70,54 @@ podman run -d \
   -p 3030:3030 \
   -v fuseki-data:/fuseki/data \
   -v /path/to/custom/config:/fuseki/config:ro \
-  fake-registry.azurecr.io/fuseki:0.1.0
+  pgfuseki:latest
 ```
 
-Replace `podman` with `docker` as needed.
+Replace `podman` with `docker` as needed. For local development with the shipped default credentials, pass
+`-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `uv run pgfuseki dev create` below).
 
 ## Build from Source
 
-The build script auto-resolves the latest stable Fuseki version from Maven Central. Corporate proxy certificates go
-into `certs/` as `.crt` files before building.
+Development tooling uses [`uv`](https://docs.astral.sh/uv/) and the repo-local Python CLI (`uv run pgfuseki`).
+`pgfuseki image build` auto-resolves the latest stable Fuseki version from Maven Central and verifies Apache SHA-512
+checksums. Optional corporate proxy CA certificates go into `certs/` as PEM `.crt` files before building.
 
 ```bash
-bash scripts/build-image.sh
+uv sync --group dev
+uv run pgfuseki image build
 ```
 
 ## Run Locally
 
 ```bash
-bash scripts/manage-container.sh create dev
+uv run pgfuseki dev create
 ```
 
 Verify it is awake:
 
 ```bash
-curl -fsS http://localhost:3030/$/ping
+uv run pgfuseki ping
 ```
 
 ---
 
 ## Tests
 
-**Smoke checks** (file presence, shell syntax, optional `shellcheck`/`shfmt`):
+**Offline smoke & unit checks** (repository files, config syntax, `entrypoint.sh` POSIX syntax, Python CLI modules):
 
 ```bash
-bash tests/smoke_test.sh
+uv run pytest -v
 ```
 
-**Integration checks** (SPARQL query/update, fulltext search, GSP, SHACL validation, persistence, CLI tools, config
-override):
+**Container integration checks** (OCI contract, RBAC & fail-closed credentials, SPARQL query/update, graph isolation,
+Lucene `text`/`text_long`, GSP, SHACL, persistence, offline Jena CLI, config override, `ConsoleJson` exceptions):
 
 ```bash
-bash tests/integration_test.sh
+uv run pytest -m integration -v
 ```
 
 ## Acknowledgements
 
-Thanks to the creators and maintainers of
+A big thank you to the creators and maintainers of
 [SemanticComputing/fuseki-docker](https://github.com/SemanticComputing/fuseki-docker). It inspired this repository and
-served as my first working RDF database image.
+served me as my first working RDF database image when I got into this in 2020!
