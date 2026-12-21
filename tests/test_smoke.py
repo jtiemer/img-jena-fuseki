@@ -33,6 +33,7 @@ REQUIRED_FILES = [
     ".github/CODEOWNERS",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
+    "SECURITY.md",
     "LICENSE",
     "docs/ROADMAP.md",
     "docs/architecture/overview.md",
@@ -167,3 +168,25 @@ def test_ci_tools_env_pins_amd64_and_arm64_checksums() -> None:
     for key in ("HADOLINT_LINUX_X86_64_SHA256", "TRIVY_LINUX_64BIT_SHA256", "TRIVY_LINUX_ARM64_SHA256"):
         digest = tools.get(key, "")
         assert re.fullmatch(r"[0-9a-f]{64}", digest), f"invalid or missing SHA-256 for {key} in ci-tools.env"
+
+
+def test_release_workflow_enforces_immutable_multiarch_ghcr_publish_and_least_privilege() -> None:
+    """release.yml must gate GHCR push + SLSA attestation behind both native arch checks with least privilege."""
+    raw = (ROOT_DIR / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    workflow = yaml.safe_load(raw)
+    jobs = workflow["jobs"]
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in jobs["container-matrix"]
+
+    publish = jobs["publish-release"]
+    assert set(publish["needs"]) == {"prepare-release", "container-matrix"}
+    assert publish["permissions"] == {
+        "contents": "write",
+        "packages": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    assert "docker buildx imagetools create" in raw
+    assert "actions/attest-build-provenance@" in raw
+    assert "docker/login-action@" in raw

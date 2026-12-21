@@ -40,7 +40,8 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Checksum-verified Trivy CVE/config scans, Gitleaks history scan, SHA-pinned CI | Done | — |
 | | Native `linux/amd64` + `linux/arm64` multi-arch build/scan/integration & Python 3.14/3.15 CI matrices | Done | `#119`, `#121` |
 | | Performance & stress benchmarks | Exploratory | — |
-| **Production & Release** | Fork-friendly immutable registry publish CI/CD & adaptable deployment templates | Next | `#91` |
+| **Production & Release** | Immutable multi-arch GHCR release publishing, SLSA provenance, & `SECURITY.md` | Done | `#126` |
+| | Fork-friendly production deployment templates & scheduled rollout guides | Next | `#91` |
 | | SBOM generation (Syft/CycloneDX) & Cosign attestation spike | Planned | `#15` |
 | | High availability / replication strategy | Exploratory | — |
 | **Documentation** | Architecture overview, dev guide, operations guide, runbook, changelog, roadmap | Done | `#75`, `#76` |
@@ -57,10 +58,10 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 2. **Transaction-Safe Backup & Restore (`#31`, `#32`)**
    - Build a clean, from-scratch transactional backup/restore flow using Fuseki's Admin API (`POST /$/backup/default`)
      or offline `tdb2.tdbbackup` against named volumes, with atomic clean-directory swap and Lucene index rebuild.
-3. **Production Registry CI/CD & Deployment Templates (`#91`)**
-   - Provide fork-friendly workflows that build once on `main`, scan and test that exact immutable artifact, push once
-     by digest + version tag, and promote strictly by re-tagging (never rebuilding).
-   - Ship adaptable deployment templates with scheduled update checks and configurable rollout strategies.
+3. **Production Deployment Templates & Automated Rollouts (`#91`)**
+   - Build on the parameterized multi-arch registry publish pipeline (`#126`) by shipping adaptable deployment
+     templates (Compose / Podman Quadlet / Kubernetes StatefulSet) with scheduled update checks and configurable
+     rollout strategies.
 4. **TLS/HTTPS Transport (`#18`)**
    - Support native TLS termination inside Fuseki (or documented reverse-proxy patterns) as a prerequisite for
      enterprise SSO (`#29`).

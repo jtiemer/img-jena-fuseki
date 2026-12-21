@@ -20,9 +20,9 @@ embedded Lucene fulltext search, Apache Shiro authentication, Apache Jena CLI to
 Compatible with Docker and Podman. Preconfigured for immediate development use; production deployments override
 configuration via volume mounts.
 
-The image uses a custom minimal JRE built with `jlink`/`jdeps` on an `alpine:3.25` base, reducing the total image size
-to ~167 MB while retaining full Fuseki, Lucene, and Jena CLI tool functionality. Nothing essential has been removed;
-the process is merely quiet between requests.
+The image uses a custom minimal JRE built with `jlink`/`jdeps` on a multi-arch digest-pinned `alpine:3.25` base,
+reducing the total image size to ~171 MB while retaining full Fuseki, Lucene, and Jena CLI tool functionality. Nothing
+essential has been removed; the process is merely quiet between requests.
 
 ## Default Configuration
 
@@ -60,14 +60,15 @@ The image ships with:
 | [docs/operations/runbook.md](docs/operations/runbook.md)       | Step-by-step local setup, verification commands, troubleshooting             |
 | [docs/ROADMAP.md](docs/ROADMAP.md)                             | Feature status, horizons, and linked GitHub issues                           |
 | [CHANGELOG.md](CHANGELOG.md)                                   | Version history (Keep a Changelog)                                           |
+| [SECURITY.md](SECURITY.md)                                     | Vulnerability reporting, SLSA provenance verification, CVE update cadence    |
 | [CONTRIBUTING.md](CONTRIBUTING.md)                             | Contribution rules, branch naming, commit conventions                        |
 
 ---
 
 ## Quickstart
 
-Run an image built from source (or pulled from your own registry `<your-registry>/pgfuseki:<tag>`) with a persistent
-data volume, read-only root filesystem, and a custom `shiro.ini`:
+Pull the multi-arch (`linux/amd64`, `linux/arm64`) release image from GitHub Container Registry (or use a locally built
+image) with a persistent data volume, read-only root filesystem, and a custom `shiro.ini`:
 
 ```bash
 podman run -d \
@@ -78,12 +79,31 @@ podman run -d \
   -p 3030:3030 \
   -v fuseki-data:/fuseki/data \
   -v /path/to/custom/config:/fuseki/config:ro \
-  pgfuseki:<tag>
+  ghcr.io/jtiemer/pgfuseki:0.2
 ```
 
-Replace `podman` with `docker` and `<tag>` with your built or released image tag (e.g., `0.1.17` / `latest` for a
-tagged release, or the `0.1.17-<sha>` tag produced by a local dev build). For local development with the shipped
-default credentials, pass `-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `uv run pgfuseki dev create` below).
+Replace `podman` with `docker`, and pin an exact version or digest in production (see below). For local development
+with the shipped default credentials, pass `-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `pgf dev create` below).
+
+## Image Versioning & Security Updates
+
+Pre-built multi-arch images (`linux/amd64` and `linux/arm64`) are published to
+`ghcr.io/jtiemer/pgfuseki` exclusively from tagged SemVer releases (`vX.Y.Z`) after passing Python matrix checks,
+checksum-verified Trivy CVE scans, and all 14 integration tests on both native architectures.
+
+| Reference | Mutable? | Moves when… | Intended for |
+|---|---|---|---|
+| `ghcr.io/jtiemer/pgfuseki:0.2.0@sha256:...` | **Never** | Never | Production (strict supply-chain pinning) |
+| `ghcr.io/jtiemer/pgfuseki:0.2.0` | **Never** | Never (1:1 with git tag `v0.2.0`) | Reproducible pinned environments |
+| `ghcr.io/jtiemer/pgfuseki:0.2` | **Yes** | New patch release in `0.2.x` | Automatic CVE & patch pickups |
+| `ghcr.io/jtiemer/pgfuseki:latest` | **Yes** | Every new stable (non-prerelease) tag | Quick local evaluation |
+
+- **Immutable version tags**: once published, `:X.Y.Z` is never overwritten in place. Security updates to Alpine,
+  Temurin, or Apache Jena/Fuseki ship as new SemVer **patch releases** (`0.2.1`, `0.2.2`, …), advancing `:0.2` and
+  `:latest` atomically while preserving reproducibility of earlier tags.
+- **SLSA build provenance**: every release image includes a GitHub Artifact Attestation verifiable via
+  `gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version> --owner jtiemer`. See [SECURITY.md](SECURITY.md) for
+  details and vulnerability reporting.
 
 ## Build from Source
 

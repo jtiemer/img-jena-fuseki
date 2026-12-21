@@ -155,11 +155,18 @@ GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into 
 5. **Integration Tests** (`push` to `main` and `workflow_dispatch`) — loads each exact exported image artifact and runs
    `uv run pytest -m integration -v` with capability coverage reported to `$GITHUB_STEP_SUMMARY`.
 
-GitHub Release publishing is handled manually via `.github/workflows/release.yml` on `v*` tag pushes or
-`workflow_dispatch`: it runs the Python compatibility matrix (`3.14`, `3.15`) and full native multi-arch
-(`linux/amd64` + `linux/arm64`) build, Trivy scan, and integration suite, verifies the tag matches `.cz.toml` and
-`pyproject.toml`, builds a source archive with `SHA256SUMS.txt`, and publishes the GitHub Release via
-`gh release create --generate-notes`.
+GitHub Release and GHCR container publishing are handled via `.github/workflows/release.yml` on `v*` tag pushes or
+`workflow_dispatch`:
+1. Runs the Python compatibility matrix (`3.14`, `3.15`) and verifies the release tag matches `.cz.toml` and
+   `pyproject.toml`.
+2. Builds, Trivy-scans, and runs all 14 integration tests natively on both `linux/amd64` (`ubuntu-latest`) and
+   `linux/arm64` (`ubuntu-24.04-arm`), uploading the exact verified image tarballs only after all checks pass.
+3. In `publish-release` (the sole job granted write permissions), loads and pushes those exact verified artifacts with
+   zero rebuilds to `ghcr.io/<owner>/pgfuseki` (overridable via `vars.IMAGE_REGISTRY` / `vars.IMAGE_NAME` for forks),
+   assembles a single multi-arch OCI manifest list tagged `:X.Y.Z`, `:X.Y` (plus `:X` for `>=1.0`), and `:latest`
+   (skipped for pre-releases), attaches GitHub SLSA build provenance (`actions/attest-build-provenance`), and creates
+   the GitHub Release with source archive, `SHA256SUMS.txt`, immutable `@sha256:...` digest, and bundled dependency
+   versions.
 
 ### Dependency management
 

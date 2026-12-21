@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.10)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -49,10 +51,20 @@ jobs:
     name: Verify Metadata & Build Release Artifacts
     needs: [python-matrix]
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      minor_tag: ${{ steps.meta.outputs.minor_tag }}
+      major_tag: ${{ steps.meta.outputs.major_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      fuseki_version: ${{ steps.meta.outputs.fuseki_version }}
+      temurin_base: ${{ steps.meta.outputs.temurin_base }}
+      alpine_base: ${{ steps.meta.outputs.alpine_base }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Set up uv
@@ -67,25 +79,57 @@ jobs:
         run: uv sync --locked --python 3.14 --group dev
 
       - name: Verify Release Tag Matches Version Metadata
+        id: meta
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           uv run python -c "
-          import os, tomllib
+          import os, re, tomllib
           from pathlib import Path
 
-          tag = os.environ['TAG']
+          tag = os.environ['TAG'].strip()
           cz_ver = tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version']
           py_ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
           expected = f'v{cz_ver}'
           assert cz_ver == py_ver, f'.cz.toml ({cz_ver}) != pyproject.toml ({py_ver})'
           assert tag == expected, f'release tag {tag!r} does not match expected {expected!r}'
+
+          m = re.match(r'^(\d+)\.(\d+)\.(\d+)(-.+)?$', cz_ver)
+          assert m, f'version {cz_ver!r} is not valid SemVer'
+          major, minor, _patch, pre = m.groups()
+          is_prerelease = 'true' if pre else 'false'
+          minor_tag = f'{major}.{minor}'
+          major_tag = major if int(major) >= 1 else ''
+
+          fuseki_env = Path('fuseki-versions.env').read_text(encoding='utf-8')
+          fm = re.search(r'^FUSEKI_VERSION=(.+)$', fuseki_env, flags=re.MULTILINE)
+          assert fm, 'FUSEKI_VERSION missing from fuseki-versions.env'
+          fuseki_version = fm.group(1).strip()
+
+          dockerfile = Path('Dockerfile').read_text(encoding='utf-8')
+          from_refs = [
+              line.strip().split()[1]
+              for line in dockerfile.splitlines()
+              if line.strip().upper().startswith('FROM ')
+          ]
+          assert len(from_refs) >= 2, 'Expected builder and runtime FROM lines in Dockerfile'
+
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as out:
+              out.write(f'tag={tag}\n')
+              out.write(f'version={cz_ver}\n')
+              out.write(f'minor_tag={minor_tag}\n')
+              out.write(f'major_tag={major_tag}\n')
+              out.write(f'is_prerelease={is_prerelease}\n')
+              out.write(f'fuseki_version={fuseki_version}\n')
+              out.write(f'temurin_base={from_refs[0]}\n')
+              out.write(f'alpine_base={from_refs[1]}\n')
+
           print(f'Verified release tag {tag} == .cz.toml == pyproject.toml ({cz_ver})')
           "
 
       - name: Build Source Archive & Checksums
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           mkdir -p release-dist
           git archive --format=tar.gz \
@@ -104,7 +148,7 @@ jobs:
 
   container-matrix:
     name: Verify Container (${{ matrix.target.arch }})
-    needs: [python-matrix]
+    needs: [python-matrix, prepare-release]
     strategy:
       fail-fast: false
       matrix:
@@ -118,11 +162,14 @@ jobs:
     runs-on: ${{ matrix.target.runner }}
     env:
       ENGINE: docker
-      IMAGE_TAG: release-check-${{ matrix.target.arch }}
-      PGFUSEKI_TEST_IMAGE: pgfuseki:release-check-${{ matrix.target.arch }}
+      IMAGE_VERSION: ${{ needs.prepare-release.outputs.version }}
+      IMAGE_TAG: ${{ needs.prepare-release.outputs.version }}-${{ matrix.target.arch }}
+      PGFUSEKI_TEST_IMAGE: pgfuseki:${{ needs.prepare-release.outputs.version }}-${{ matrix.target.arch }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -138,7 +185,7 @@ jobs:
       - name: Build Container Image (${{ matrix.target.arch }})
         run: |
           uv run pgfuseki image build --tag "${IMAGE_TAG}"
-          docker save "pgfuseki:${IMAGE_TAG}" -o /tmp/fuseki-image.tar
+          docker save "pgfuseki:${IMAGE_TAG}" -o "/tmp/fuseki-image-${{ matrix.target.arch }}.tar"
 
       - name: Install Checksummed Trivy & Scan Image
         env:
@@ -161,7 +208,7 @@ jobs:
           rm -f /tmp/trivy /tmp/trivy.tar.gz
 
           trivy image \
-            --input /tmp/fuseki-image.tar \
+            --input "/tmp/fuseki-image-${{ matrix.target.arch }}.tar" \
             --format table \
             --exit-code 1 \
             --ignore-unfixed \
@@ -171,27 +218,181 @@ jobs:
       - name: Run Integration Tests (${{ matrix.target.arch }})
         run: uv run pytest -m integration -v
 
+      - name: Upload Verified Image Artifact (${{ matrix.target.arch }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-${{ matrix.target.arch }}
+          path: /tmp/fuseki-image-${{ matrix.target.arch }}.tar
+          retention-days: 1
+
   publish-release:
-    name: Publish GitHub Release
+    name: Publish Multi-Arch Image & GitHub Release
     needs: [prepare-release, container-matrix]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
-      - name: Download Release Artifacts
+      - name: Resolve Registry Coordinates
+        id: registry
+        env:
+          RAW_REGISTRY: ${{ vars.IMAGE_REGISTRY || 'ghcr.io' }}
+          RAW_NAME: ${{ vars.IMAGE_NAME || format('{0}/pgfuseki', github.repository_owner) }}
+        run: |
+          set -euo pipefail
+          REGISTRY="$(printf '%s' "${RAW_REGISTRY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_NAME="$(printf '%s' "${RAW_NAME}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="${REGISTRY}/${IMAGE_NAME}"
+          {
+            echo "registry=${REGISTRY}"
+            echo "image_name=${IMAGE_NAME}"
+            echo "image_ref=${IMAGE_REF}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Publishing verified multi-arch image to ${IMAGE_REF}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ steps.registry.outputs.registry }}
+          username: ${{ secrets.IMAGE_REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.IMAGE_REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Download Release & Verified Image Artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-artifacts
-          path: release-artifacts
+          path: downloaded-artifacts
+
+      - name: Push Verified Single-Arch Images & Assemble Multi-Arch Manifest
+        id: publish
+        env:
+          IMAGE_REF: ${{ steps.registry.outputs.image_ref }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          MINOR_TAG: ${{ needs.prepare-release.outputs.minor_tag }}
+          MAJOR_TAG: ${{ needs.prepare-release.outputs.major_tag }}
+          IS_PRERELEASE: ${{ needs.prepare-release.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+
+          # Load and push the exact Trivy-scanned & integration-tested artifacts (zero rebuilds).
+          docker load -i "downloaded-artifacts/release-image-amd64/fuseki-image-amd64.tar"
+          docker load -i "downloaded-artifacts/release-image-arm64/fuseki-image-arm64.tar"
+
+          test "$(docker image inspect --format '{{.Architecture}}' "pgfuseki:${VERSION}-amd64")" = "amd64"
+          test "$(docker image inspect --format '{{.Architecture}}' "pgfuseki:${VERSION}-arm64")" = "arm64"
+
+          docker tag "pgfuseki:${VERSION}-amd64" "${IMAGE_REF}:${VERSION}-amd64"
+          docker tag "pgfuseki:${VERSION}-arm64" "${IMAGE_REF}:${VERSION}-arm64"
+          docker push "${IMAGE_REF}:${VERSION}-amd64"
+          docker push "${IMAGE_REF}:${VERSION}-arm64"
+
+          AMD64_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}:${VERSION}-amd64")"
+          ARM64_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}:${VERSION}-arm64")"
+          echo "Verified amd64 digest: ${AMD64_DIGEST}"
+          echo "Verified arm64 digest: ${ARM64_DIGEST}"
+
+          TAGS=("${IMAGE_REF}:${VERSION}")
+          PUBLISHED_TAGS=(":${VERSION}")
+          if [ "${IS_PRERELEASE}" != "true" ]; then
+            TAGS+=("${IMAGE_REF}:${MINOR_TAG}")
+            PUBLISHED_TAGS+=(":${MINOR_TAG}")
+            if [ -n "${MAJOR_TAG}" ]; then
+              TAGS+=("${IMAGE_REF}:${MAJOR_TAG}")
+              PUBLISHED_TAGS+=(":${MAJOR_TAG}")
+            fi
+            TAGS+=("${IMAGE_REF}:latest")
+            PUBLISHED_TAGS+=(":latest")
+          fi
+
+          IMAGETOOLS_ARGS=()
+          for tag_ref in "${TAGS[@]}"; do
+            IMAGETOOLS_ARGS+=(-t "${tag_ref}")
+          done
+
+          docker buildx imagetools create \
+            "${IMAGETOOLS_ARGS[@]}" \
+            "${AMD64_DIGEST}" \
+            "${ARM64_DIGEST}"
+
+          INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE_REF}:${VERSION}")"
+          case "${INDEX_DIGEST}" in
+            sha256:[0-9a-f]*) ;;
+            *) echo "Failed to parse multi-arch index digest: ${INDEX_DIGEST}" >&2; exit 1 ;;
+          esac
+
+          INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE_REF}:${VERSION}")"
+          echo "${INSPECT_OUT}"
+          printf '%s\n' "${INSPECT_OUT}" | grep -q "linux/amd64"
+          printf '%s\n' "${INSPECT_OUT}" | grep -q "linux/arm64"
+
+          {
+            echo "digest=${INDEX_DIGEST}"
+            echo "published_tags=${PUBLISHED_TAGS[*]}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Attest Multi-Arch Image Build Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.registry.outputs.image_ref }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: ${{ steps.registry.outputs.registry == 'ghcr.io' }}
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare-release.outputs.is_prerelease }}
+          IMAGE_REF: ${{ steps.registry.outputs.image_ref }}
+          INDEX_DIGEST: ${{ steps.publish.outputs.digest }}
+          PUBLISHED_TAGS: ${{ steps.publish.outputs.published_tags }}
+          FUSEKI_VERSION: ${{ needs.prepare-release.outputs.fuseki_version }}
+          TEMURIN_BASE: ${{ needs.prepare-release.outputs.temurin_base }}
+          ALPINE_BASE: ${{ needs.prepare-release.outputs.alpine_base }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          gh release create "$TAG" release-artifacts/* \
-            --title "perfectly-good-fuseki $TAG" \
-            --generate-notes
+          set -euo pipefail
+
+          cat > /tmp/release-notes-header.md <<EOF
+          ## Container Image (Multi-Arch: \`linux/amd64\`, \`linux/arm64\`)
+
+          \`\`\`bash
+          docker pull ${IMAGE_REF}:${VERSION}
+          # Immutable digest reference (recommended for production):
+          docker pull ${IMAGE_REF}@${INDEX_DIGEST}
+          \`\`\`
+
+          - **Published multi-arch tags**: \`${PUBLISHED_TAGS}\` (plus arch-specific \`:${VERSION}-amd64\`, \`:${VERSION}-arm64\`)
+          - **Immutable manifest digest**: \`${INDEX_DIGEST}\`
+          - **Bundled Apache Jena / Fuseki**: \`${FUSEKI_VERSION}\`
+          - **Pinned Builder Base**: \`${TEMURIN_BASE}\`
+          - **Pinned Runtime Base**: \`${ALPINE_BASE}\`
+
+          ### Verify SLSA Build Provenance
+
+          \`\`\`bash
+          gh attestation verify oci://${IMAGE_REF}@${INDEX_DIGEST} --owner ${REPO_OWNER}
+          \`\`\`
+
+          ---
+          EOF
+
+          EXTRA_FLAGS=()
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          gh release create "${TAG}" downloaded-artifacts/release-artifacts/* \
+            --title "perfectly-good-fuseki ${TAG}" \
+            --notes "$(cat /tmp/release-notes-header.md)" \
+            --generate-notes \
+            ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
