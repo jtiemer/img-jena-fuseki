@@ -1033,3 +1033,271 @@ def test_console_json_encodes_java_exception_stack_traces(runtime: str, test_ima
         and "JsonExceptionProbe.main" in obj.get("exception", "")
     ]
     assert matches, f"expected JSON-encoded exception stack trace in logs: {parsed}"
+
+
+@pytest.mark.capability("dataset_name_override")
+def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
+    runtime: str,
+    test_image: str,
+    tmp_path: Path,
+) -> None:
+    """Verify DATASET_NAME shipped/template happy paths, ignored-override warning, and fail-closed rejection."""
+    # 1. Fail-closed rejection of unsafe / malformed DATASET_NAME values
+    invalid_names = (
+        "../escape",
+        "foo/bar",
+        'bad" ; fuseki:name "pwn',
+        "-leading-dash",
+        "has space",
+        "foo;bar",
+        " ",
+    )
+    for bad_name in invalid_names:
+        res = run_cmd(
+            [
+                runtime,
+                "run",
+                "--rm",
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                f"DATASET_NAME={bad_name}",
+                test_image,
+            ],
+            capture=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"expected fail-closed exit for invalid DATASET_NAME={bad_name!r}"
+        assert "Invalid DATASET_NAME" in (res.stderr + res.stdout), (
+            f"missing error message for invalid DATASET_NAME={bad_name!r}: {res.stderr + res.stdout}"
+        )
+
+    # 2. Happy path 1: shipped config + DATASET_NAME=my_graph-1 on --read-only rootfs
+    suffix = uuid.uuid4().hex[:8]
+    cname1 = f"pgfuseki-it-ds1-{suffix}"
+    vname1 = f"pgfuseki-it-ds1-data-{suffix}"
+    port1 = find_free_port(DEFAULT_HOST, 3050)
+    run_cmd([runtime, "volume", "create", vname1], capture=True)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                cname1,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "DATASET_NAME=my_graph-1",
+                "-p",
+                f"{port1}:3030",
+                "-v",
+                f"{vname1}:/fuseki/data",
+                test_image,
+            ],
+            capture=True,
+        )
+        assert wait_for_healthy(DEFAULT_HOST, port1, timeout=45.0) is not None
+
+        # rw_user can write to /my_graph-1/update; ro_user is forbidden (403)
+        upd_body = urllib.parse.urlencode(
+            {
+                "update": (
+                    "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+                    'INSERT DATA { <http://example.org/ds/1> rdfs:label "custom dataset lucene probe" . }'
+                )
+            }
+        )
+        rw_upd = http_request(
+            DEFAULT_HOST,
+            port1,
+            "POST",
+            "/my_graph-1/update",
+            body=upd_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            auth=RW_USER_AUTH,
+        )
+        assert rw_upd is not None and rw_upd.status in {200, 204}
+
+        ro_upd = http_request(
+            DEFAULT_HOST,
+            port1,
+            "POST",
+            "/my_graph-1/update",
+            body=upd_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            auth=RO_USER_AUTH,
+        )
+        assert ro_upd is not None and ro_upd.status == 403
+
+        # ro_user can query /my_graph-1/query via Lucene fulltext; /default/query returns 404
+        lucene_qs = urllib.parse.urlencode(
+            {
+                "query": (
+                    "PREFIX text: <http://jena.apache.org/text#> "
+                    "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+                    'SELECT ?label WHERE { (?s ?score ?label) text:query (rdfs:label "probe") . }'
+                )
+            }
+        )
+        q_ok = http_request(
+            DEFAULT_HOST,
+            port1,
+            "GET",
+            f"/my_graph-1/query?{lucene_qs}",
+            headers={"Accept": "application/sparql-results+json"},
+            auth=RO_USER_AUTH,
+        )
+        assert q_ok is not None and q_ok.status == 200
+        assert any("probe" in b["label"]["value"] for b in q_ok.json()["results"]["bindings"])
+
+        q_old = http_request(DEFAULT_HOST, port1, "GET", f"/default/query?{lucene_qs}", auth=ADMIN_AUTH)
+        assert q_old is not None and q_old.status == 404
+
+        # Verify storage & Lucene dirs were created under /fuseki/data/my_graph-1* (not default)
+        dir_probe = run_cmd(
+            [
+                runtime,
+                "exec",
+                cname1,
+                "sh",
+                "-c",
+                "test -d /fuseki/data/my_graph-1 && test -d /fuseki/data/my_graph-1-lucene "
+                "&& ! test -e /fuseki/data/default",
+            ],
+            capture=True,
+            check=False,
+        )
+        assert dir_probe.returncode == 0, f"unexpected data directories: {dir_probe.stderr}"
+    finally:
+        run_cmd([runtime, "rm", "-f", cname1], capture=True, check=False)
+        run_cmd([runtime, "volume", "rm", "-f", vname1], capture=True, check=False)
+
+    # 3. Happy path 2: custom :ro mounted config.ttl with explicit ${DATASET_NAME} placeholder
+    tpl_dir = tmp_path / "tpl-cfg"
+    tpl_dir.mkdir(mode=0o755)
+    base_ttl = (ROOT_DIR / "config" / "config.ttl").read_text(encoding="utf-8")
+    tpl_ttl = (
+        base_ttl.replace('fuseki:name "default"', 'fuseki:name "${DATASET_NAME}"')
+        .replace('"/fuseki/data/default"', '"/fuseki/data/${DATASET_NAME}"')
+        .replace('"/fuseki/data/default-lucene"', '"/fuseki/data/${DATASET_NAME}-lucene"')
+    )
+    (tpl_dir / "config.ttl").write_text(tpl_ttl, encoding="utf-8")
+    shutil.copy(ROOT_DIR / "config" / "shiro.ini", tpl_dir / "shiro.ini")
+    shutil.copy(ROOT_DIR / "config" / "log4j2.xml", tpl_dir / "log4j2.xml")
+    tpl_dir.chmod(0o755)
+    for f in tpl_dir.iterdir():
+        f.chmod(0o644)
+
+    cname2 = f"pgfuseki-it-ds2-{suffix}"
+    vname2 = f"pgfuseki-it-ds2-data-{suffix}"
+    port2 = find_free_port(DEFAULT_HOST, 3060)
+    run_cmd([runtime, "volume", "create", vname2], capture=True)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                cname2,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "DATASET_NAME=custom_tpl",
+                "-p",
+                f"{port2}:3030",
+                "-v",
+                f"{tpl_dir}:/fuseki/config:ro",
+                "-v",
+                f"{vname2}:/fuseki/data",
+                test_image,
+            ],
+            capture=True,
+        )
+        assert wait_for_healthy(DEFAULT_HOST, port2, timeout=45.0) is not None
+
+        qs = urllib.parse.urlencode({"query": "SELECT * WHERE {} LIMIT 1"})
+        tpl_ok = http_request(DEFAULT_HOST, port2, "GET", f"/custom_tpl/query?{qs}", auth=RO_USER_AUTH)
+        tpl_old = http_request(DEFAULT_HOST, port2, "GET", f"/default/query?{qs}", auth=ADMIN_AUTH)
+        assert tpl_ok is not None and tpl_ok.status == 200
+        assert tpl_old is not None and tpl_old.status == 404
+    finally:
+        run_cmd([runtime, "rm", "-f", cname2], capture=True, check=False)
+        run_cmd([runtime, "volume", "rm", "-f", vname2], capture=True, check=False)
+
+    # 4. Warning mode: custom mounted config.ttl with fixed name + DATASET_NAME override logs clear warning
+    fixed_dir = tmp_path / "fixed-cfg"
+    fixed_dir.mkdir(mode=0o755)
+    fixed_ttl = (
+        base_ttl.replace('fuseki:name "default"', 'fuseki:name "fixed_ds"')
+        .replace('"/fuseki/data/default"', '"/fuseki/data/fixed_ds"')
+        .replace('"/fuseki/data/default-lucene"', '"/fuseki/data/fixed_ds-lucene"')
+    )
+    (fixed_dir / "config.ttl").write_text(fixed_ttl, encoding="utf-8")
+    shutil.copy(ROOT_DIR / "config" / "shiro.ini", fixed_dir / "shiro.ini")
+    shutil.copy(ROOT_DIR / "config" / "log4j2.xml", fixed_dir / "log4j2.xml")
+    fixed_dir.chmod(0o755)
+    for f in fixed_dir.iterdir():
+        f.chmod(0o644)
+
+    cname3 = f"pgfuseki-it-ds3-{suffix}"
+    vname3 = f"pgfuseki-it-ds3-data-{suffix}"
+    port3 = find_free_port(DEFAULT_HOST, 3070)
+    run_cmd([runtime, "volume", "create", vname3], capture=True)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                cname3,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "DATASET_NAME=ignored_name",
+                "-p",
+                f"{port3}:3030",
+                "-v",
+                f"{fixed_dir}:/fuseki/config:ro",
+                "-v",
+                f"{vname3}:/fuseki/data",
+                test_image,
+            ],
+            capture=True,
+        )
+        assert wait_for_healthy(DEFAULT_HOST, port3, timeout=45.0) is not None
+
+        qs = urllib.parse.urlencode({"query": "SELECT * WHERE {} LIMIT 1"})
+        fixed_ok = http_request(DEFAULT_HOST, port3, "GET", f"/fixed_ds/query?{qs}", auth=RO_USER_AUTH)
+        ignored_404 = http_request(DEFAULT_HOST, port3, "GET", f"/ignored_name/query?{qs}", auth=ADMIN_AUTH)
+        assert fixed_ok is not None and fixed_ok.status == 200
+        assert ignored_404 is not None and ignored_404.status == 404
+
+        logs_res = run_cmd([runtime, "logs", cname3], capture=True)
+        assert "WARNING: DATASET_NAME='ignored_name' ignored" in (logs_res.stdout + logs_res.stderr)
+    finally:
+        run_cmd([runtime, "rm", "-f", cname3], capture=True, check=False)
+        run_cmd([runtime, "volume", "rm", "-f", vname3], capture=True, check=False)

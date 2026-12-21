@@ -70,6 +70,7 @@ Exposed on port `3030`:
 | `FUSEKI_CONFIG_DIR` | `/fuseki/config` | Directory containing `config.ttl`, `shiro.ini`, `log4j2.xml` |
 | `FUSEKI_DATA` | `/fuseki/data` | Persistent database directory |
 | `FUSEKI_RUN` | `/fuseki/run` | Transient runtime state directory |
+| `DATASET_NAME` | `default` | Dataset endpoint & storage directory name (strictly `^[A-Za-z0-9][A-Za-z0-9_-]*$`; rendered into `$FUSEKI_RUN/config.ttl` for `--read-only` compatibility) |
 | `FUSEKI_HOME` | `/fuseki/app` | Fuseki binaries directory |
 | `FUSEKI_BASE` | Value of `FUSEKI_RUN` | Configuration and runtime base directory |
 | `JENA_HOME` | `/fuseki/app/jena-cli` | Apache Jena CLI tools directory |
