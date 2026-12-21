@@ -1,0 +1,9 @@
+# Verified historical false positives in commit 18b38f4a78589b57b40019a85e1fa4b3c3ee6677:
+# documented dev placeholder `admin:change-me` in runbook examples and synthetic
+# `admin:foo` test fixture in retired tests/integration_test.sh.
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:docs/operations/runbook.md:curl-auth-user:30
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:docs/operations/runbook.md:curl-auth-user:49
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:docs/operations/runbook.md:curl-auth-user:59
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:docs/operations/runbook.md:curl-auth-user:70
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:docs/operations/runbook.md:curl-auth-user:84
+18b38f4a78589b57b40019a85e1fa4b3c3ee6677:tests/integration_test.sh:curl-auth-user:244

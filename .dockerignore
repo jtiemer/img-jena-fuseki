@@ -33,6 +33,7 @@ LICENSE
 CONTRIBUTING.md
 .github/
 .pre-commit-config.yaml
+.gitleaksignore
 .cz.toml
 .editorconfig
 ci-tools.env
