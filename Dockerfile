@@ -1,5 +1,5 @@
 # --- Stage 1: Build & Download dependencies + Custom JRE ---
-FROM eclipse-temurin:25-jdk-alpine AS builder
+FROM docker.io/library/eclipse-temurin:25-jdk-alpine AS builder
 
 # Optional corporate CA certificates: install any valid PEM .crt files into
 # Stage 1 OS trust store and stage them for Stage 2 + custom JRE cacerts.
@@ -111,7 +111,7 @@ RUN java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
        done
 
 # --- Stage 2: Final minimal runtime ---
-FROM alpine:3.25
+FROM docker.io/library/alpine:3.25
 
 # Set environment variables
 ENV FUSEKI_ROOT=/fuseki \

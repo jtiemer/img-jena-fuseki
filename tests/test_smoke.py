@@ -117,3 +117,16 @@ def test_fuseki_versions_env_matches_dockerfile_defaults() -> None:
     assert f"ARG FUSEKI_VERSION={pinned.version}" in dockerfile
     assert f"ARG FUSEKI_SHA512={pinned.fuseki_sha512}" in dockerfile
     assert f"ARG JENA_CLI_SHA512={pinned.jena_cli_sha512}" in dockerfile
+
+
+def test_dockerfile_uses_fully_qualified_base_images() -> None:
+    """Every FROM line in Dockerfile must specify a registry domain (Podman short-name safety)."""
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    from_lines = [line.strip() for line in dockerfile.splitlines() if line.strip().upper().startswith("FROM ")]
+    assert from_lines, "Dockerfile must declare at least one FROM stage"
+    for line in from_lines:
+        image_ref = line.split()[1]
+        registry = image_ref.split("/", 1)[0]
+        assert "/" in image_ref and ("." in registry or ":" in registry), (
+            f"Unqualified base image reference in Dockerfile (breaks Podman without registries.conf): {line!r}"
+        )
