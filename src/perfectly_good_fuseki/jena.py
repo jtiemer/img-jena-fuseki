@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from perfectly_good_fuseki.common import die, load_dotenv_file
+from perfectly_good_fuseki.style import cyan, red, yellow
 
 FUSEKI_VERSIONS_FILE = "fuseki-versions.env"
 
@@ -463,13 +464,14 @@ def maybe_notify_update(repo_root: Path, *, force_tty: bool = False) -> None:
             (a.get("aliases") or [a.get("id", "unknown")])[0] for a in advisories[:3] if isinstance(a, dict)
         )
         print(
-            f"[pgfuseki] Security advisory affecting Fuseki {pinned.version}: {ids}. "
-            "Run `uv run pgfuseki jena check` for details.",
+            f"{red('[pgfuseki]', stream=sys.stderr)} Security advisory affecting Fuseki {pinned.version}: "
+            f"{red(ids, stream=sys.stderr)}. Run `{cyan('pgf jena check', stream=sys.stderr)}` for details.",
             file=sys.stderr,
         )
     if update_available:
+        bump_cmd = cyan("pgf jena bump latest", stream=sys.stderr)
         print(
-            f"[pgfuseki] Apache Jena/Fuseki {latest} is available (pinned: {pinned.version}). "
-            "Run `uv run pgfuseki jena bump latest` to update.",
+            f"{yellow('[pgfuseki]', stream=sys.stderr)} Apache Jena/Fuseki {cyan(str(latest), stream=sys.stderr)} "
+            f"is available (pinned: {pinned.version}). Run `{bump_cmd}` to update.",
             file=sys.stderr,
         )

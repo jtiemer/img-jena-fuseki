@@ -36,7 +36,7 @@ from perfectly_good_fuseki.dev import (
 from perfectly_good_fuseki.http_client import ping_fuseki, wait_for_healthy
 from perfectly_good_fuseki.image import build_image, prune_images, resolve_latest_fuseki_version
 from perfectly_good_fuseki.jena import bump_fuseki_version, check_jena_status, maybe_notify_update
-from perfectly_good_fuseki.style import status_badge
+from perfectly_good_fuseki.style import bold, cyan, dim, green, red, status_badge, yellow
 from perfectly_good_fuseki.version import format_version, get_version_info
 
 
@@ -182,26 +182,26 @@ def _cmd_jena_check(args: argparse.Namespace) -> int:
         print(json.dumps(result.as_dict(), indent=2))
         return 0
 
-    print(f"Pinned FUSEKI_VERSION: {result.pinned_version}")
+    print(f"{bold('Pinned FUSEKI_VERSION:')} {cyan(result.pinned_version)}")
     if result.latest_version:
-        state = "update available" if result.update_available else "up to date"
-        print(f"Latest official release: {result.latest_version} ({state})")
+        state = yellow("update available") if result.update_available else green("up to date")
+        print(f"{bold('Latest official release:')} {cyan(result.latest_version)} ({state})")
     else:
-        print("Latest official release: unavailable (offline or slow network)")
+        print(f"{bold('Latest official release:')} {yellow('unavailable (offline or slow network)')}")
 
     if result.advisories:
-        print(f"Security advisories ({len(result.advisories)}):")
+        print(red(f"Security advisories ({len(result.advisories)}):"))
         for adv in result.advisories:
             label = adv.aliases[0] if adv.aliases else adv.id
             fixed = f", fixed in {adv.fixed_version}" if adv.fixed_version else ""
-            print(f"  - {label} [{adv.severity}{fixed}]: {adv.summary} ({adv.url})")
+            print(f"  - {red(label)} [{yellow(adv.severity)}{fixed}]: {adv.summary} {dim(f'({adv.url})')}")
     elif result.network_ok:
-        print("Security advisories: none reported by OSV.dev")
+        print(f"{bold('Security advisories:')} {green('none reported by OSV.dev')}")
 
     if result.error:
-        print(f"Note: {result.error}", file=sys.stderr)
+        print(f"{yellow('Note:', stream=sys.stderr)} {result.error}", file=sys.stderr)
     elif result.update_available:
-        print(f"Run `uv run pgfuseki jena bump latest` to update to {result.latest_version}.")
+        print(f"Run `{cyan('pgf jena bump latest')}` to update to {cyan(result.latest_version or '')}.")
     return 0
 
 
@@ -213,13 +213,16 @@ def _cmd_jena_bump(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         timeout=args.timeout,
     )
-    prefix = "[dry-run] " if args.dry_run else ""
-    print(f"{prefix}Pinned FUSEKI_VERSION={new_pin.version} (verified via {source_url})")
-    print(f"{prefix}FUSEKI_SHA512={new_pin.fuseki_sha512}")
-    print(f"{prefix}JENA_CLI_SHA512={new_pin.jena_cli_sha512}")
+    prefix = f"{dim('[dry-run]')} " if args.dry_run else ""
+    print(f"{prefix}{green('Pinned')} FUSEKI_VERSION={cyan(new_pin.version)} {dim(f'(verified via {source_url})')}")
+    print(f"{prefix}{dim('FUSEKI_SHA512=')}{new_pin.fuseki_sha512}")
+    print(f"{prefix}{dim('JENA_CLI_SHA512=')}{new_pin.jena_cli_sha512}")
     if advisories:
         ids = ", ".join((a.aliases[0] if a.aliases else a.id) for a in advisories)
-        print(f"Warning: OSV.dev reports security advisories for {new_pin.version}: {ids}", file=sys.stderr)
+        print(
+            f"{yellow('Warning:', stream=sys.stderr)} OSV.dev reports security advisories for {new_pin.version}: {ids}",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -239,7 +242,16 @@ def detect_pgf_alias_collision(
 ) -> Path | None:
     """Return the first external `pgf` executable on PATH outside this venv, or `None`."""
     raw_path = os.environ.get("PATH", "") if path_env is None else path_env
-    own_bin = (Path(sys.executable).resolve().parent if venv_bin is None else venv_bin).resolve()
+    # Resolve the parent directory WITHOUT resolving the python binary symlink itself
+    # (`.venv/bin/python -> /usr/bin/python3`), so `.venv/bin` is recognized as our own bin dir.
+    own_bin = (Path(sys.executable).parent if venv_bin is None else venv_bin).resolve()
+    own_targets: set[Path] = set()
+    with contextlib.suppress(OSError):
+        own_targets.add((own_bin / "pgf").resolve())
+    if sys.argv and sys.argv[0]:
+        with contextlib.suppress(OSError):
+            own_targets.add(Path(sys.argv[0]).resolve())
+
     for raw_dir in raw_path.split(os.pathsep):
         if not raw_dir:
             continue
@@ -248,8 +260,12 @@ def detect_pgf_alias_collision(
             if candidate_dir.resolve() == own_bin:
                 continue
         candidate = candidate_dir / "pgf"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+            continue
+        with contextlib.suppress(OSError):
+            if candidate.resolve() in own_targets:
+                continue
+        return candidate
     return None
 
 
@@ -257,42 +273,49 @@ def format_overview_help(*, collision: Path | None = None) -> str:
     """Format the top-level overview shown for bare `pgfuseki`/`pgf` and `pgf help`."""
     if collision is not None:
         alias_line = (
-            f"Alias: pgf (note: external 'pgf' found at {collision}; "
+            f"{bold('Alias:')} {yellow('pgf')} "
+            f"({yellow(f'note: external {chr(39)}pgf{chr(39)} found at {collision}')}; "
             "use 'pgfuseki' or activate .venv to avoid shadowing)"
         )
     else:
-        alias_line = (
-            "Alias: pgf (installed in .venv/bin alongside pgfuseki via `uv sync --group dev`; "
-            "run `source .venv/bin/activate` to invoke directly without `uv run`)"
+        alias_hint = (
+            "(installed in .venv/bin alongside pgfuseki via `uv sync --group dev`; "
+            "run `source .venv/bin/activate` to invoke without `uv run`)"
         )
+        alias_line = f"{bold('Alias:')} {green('pgf')} {dim(alias_hint)}"
+
+    commands = [
+        ("version", "Show version, exact image tag parity, and git release distance"),
+        ("ping", "Probe the Fuseki /$/ping health endpoint"),
+        ("auth", "Generate salted Shiro1 SHA-256 password hashes"),
+        ("jena", "Check upstream Apache Jena/Fuseki releases & OSV advisories, or bump pin"),
+        ("image", "Build, prune, or resolve container images"),
+        ("dev", "Manage the persistent local development Fuseki container"),
+        ("data", "Run lock-safe offline Apache Jena TDB2 CLI tools (query, load, compact)"),
+        ("help", "Show this overview or detailed help for a command (`pgf help <command>`)"),
+    ]
+    command_lines = [f"  {cyan(f'{name:<10}')}{desc}" for name, desc in commands]
 
     return "\n".join(
         [
-            "pgfuseki — Repository-local development CLI for perfectly-good-fuseki",
+            f"{bold('pgfuseki')} {dim('—')} Repository-local development CLI for perfectly-good-fuseki",
             alias_line,
             "",
-            "Usage:",
-            "  pgfuseki [--runtime {auto,podman,docker}] <command> [options]",
-            "  pgf      [--runtime {auto,podman,docker}] <command> [options]",
+            bold("Usage:"),
+            f"  {cyan('pgfuseki')} [--runtime {{auto,podman,docker}}] <command> [options]",
+            f"  {cyan('pgf')}      [--runtime {{auto,podman,docker}}] <command> [options]",
             "",
-            "Commands:",
-            "  version   Show version, exact image tag parity, and git release distance",
-            "  ping      Probe the Fuseki /$/ping health endpoint",
-            "  auth      Generate salted Shiro1 SHA-256 password hashes",
-            "  jena      Check upstream Apache Jena/Fuseki releases & OSV advisories, or bump pin",
-            "  image     Build, prune, or resolve container images",
-            "  dev       Manage the persistent local development Fuseki container",
-            "  data      Run lock-safe offline Apache Jena TDB2 CLI tools (query, load, compact)",
-            "  help      Show this overview or detailed help for a command (`pgf help <command>`)",
+            bold("Commands:"),
+            *command_lines,
             "",
-            "Quick start:",
-            "  source .venv/bin/activate   # enables `pgf` and `pgfuseki` in this shell",
-            "  pgf version                 # check commit & release provenance",
-            "  pgf jena check              # check pinned Fuseki version & OSV advisories",
-            "  pgf image build             # build deterministic local container image",
-            "  pgf dev create              # start local persistent dev container",
+            bold("Quick start:"),
+            f"  {cyan('source .venv/bin/activate')}   {dim('# enables `pgf` and `pgfuseki` in this shell')}",
+            f"  {cyan('pgf version')}                 {dim('# check commit & release provenance')}",
+            f"  {cyan('pgf jena check')}              {dim('# check pinned Fuseki version & OSV advisories')}",
+            f"  {cyan('pgf image build')}             {dim('# build deterministic local container image')}",
+            f"  {cyan('pgf dev create')}              {dim('# start local persistent dev container')}",
             "",
-            "Run `pgf help <command>` or `pgf <command> --help` for detailed subcommand options.",
+            f"Run `{cyan('pgf help <command>')}` or `{cyan('pgf <command> --help')}` for detailed subcommand options.",
         ]
     )
 
@@ -313,7 +336,10 @@ def _cmd_help(args: argparse.Namespace, command_parsers: dict[str, argparse.Argu
     subparser = command_parsers.get(topic)
     if subparser is None:
         available = ", ".join(sorted(command_parsers))
-        print(f"error: unknown help topic {topic!r} (available: {available})", file=sys.stderr)
+        print(
+            f"{red('error:', stream=sys.stderr)} unknown help topic {topic!r} (available: {available})",
+            file=sys.stderr,
+        )
         return 2
     subparser.print_help()
     return 0
