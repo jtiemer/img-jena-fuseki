@@ -15,7 +15,7 @@ bash tests/smoke_test.sh
 ### 2. Build image
 
 ```bash
-bash scripts/build-image.sh
+uv run pgfuseki image build
 ```
 
 ### 3. Create and start dev container
@@ -96,7 +96,7 @@ Expected: `Test Item` still returned, none the worse for the interruption.
 Run the full integration test suite (builds image, creates test container, runs all checks, cleans up):
 
 ```bash
-FOR_TESTS=true bash scripts/build-image.sh
+uv run pgfuseki image build --for-tests
 bash tests/integration_test.sh
 ```
 

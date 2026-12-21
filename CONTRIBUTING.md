@@ -86,7 +86,7 @@ Before opening a pull request into `main`, verify locally:
    ```
 2. Container image build:
    ```bash
-   bash scripts/build-image.sh
+   uv run pgfuseki image build
    ```
 3. Integration tests (requires Podman or Docker):
    ```bash

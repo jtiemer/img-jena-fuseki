@@ -15,7 +15,7 @@ Guidelines for developing and contributing to this repository.
 | Directory | Contents |
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
-| `scripts/` | Build (`build-image.sh`), container lifecycle (`manage-container.sh`), image cleanup (`prune-images.sh`) |
+| `scripts/` | Legacy container lifecycle (`manage-container.sh`, retiring in `#90`) |
 | `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
 | `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`), `pytest` unit suite |
 
@@ -32,19 +32,21 @@ uv run pgfuseki auth hash-password --user admin --roles admin
 | `docs/` | Architecture overview, development guide, operations guide, runbook |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
-## Build Image
+## Build & Prune Image
 
-`scripts/build-image.sh` resolves the latest stable Fuseki version from Maven Central, detects the container engine
-(`podman` or `docker`, overridable via `ENGINE`), and tags the image:
+`uv run pgfuseki image build` resolves the latest stable Fuseki version from Maven Central (with Apache mirror
+fallback), detects the container engine (`podman` preferred, `docker` fallback, overridable via `--runtime`,
+`PGFUSEKI_RUNTIME`, or `ENGINE`), and tags the image:
 
 | Build Mode | Tag Format | Example |
 |---|---|---|
-| Default (all branches) | `<version>-<commit-sha>` | `fuseki:0.1.10-c43f276` |
-| `--release` / `-r` flag | `<version>` | `fuseki:0.1.10` |
-| `FOR_TESTS=true` | `<version>-test` | `fuseki:0.1.10-test` |
-`FOR_TESTS=true` forces a `<version>-test` tag regardless of branch (used by `integration_test.sh`).
+| Default (all branches) | `<version>-<commit-sha>` | `pgfuseki:0.1.13-c43f276` |
+| `--release` / `-r` flag | `<version>` | `pgfuseki:0.1.13` |
+| `--for-tests` / `FOR_TESTS=true` | `<version>-test` | `pgfuseki:0.1.13-test` |
 
-Configuration: `.env.build` sets `FUSEKI_VERSION` and `JENA_CLI_TOOLS_VERSION`.
+`uv run pgfuseki image prune` removes dangling (untagged) local images. Both subcommands support `--dry-run`.
+
+Configuration: `.env.build` sets optional `FUSEKI_VERSION`, `JENA_CLI_TOOLS_VERSION`, and `IMAGE_NAME`.
 
 ## Run Container
 
@@ -60,8 +62,6 @@ Configuration: `.env.build` sets `FUSEKI_VERSION` and `JENA_CLI_TOOLS_VERSION`.
   `IMAGE_TAG` env var overrides both.
 - `upgrade` targets dev only (test containers are recreated via `create test`).
 - Port auto-resolution: increments past occupied ports.
-
-`scripts/prune-images.sh` untags `dev-custom` and removes dangling images.
 
 Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_VOLUME`, `REQUIRE_LUCENE`,
 `FUSEKI_ENDPOINT_HEALTH`.

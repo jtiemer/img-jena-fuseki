@@ -134,8 +134,19 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python 3.12 --group dev
+
       - name: Build Container Image
-        run: bash scripts/build-image.sh
+        run: uv run pgfuseki image build --tag "${IMAGE_TAG}"
 
       - name: Export Image Artifact
         run: docker save "pgfuseki:${IMAGE_TAG}" -o /tmp/fuseki-image.tar
