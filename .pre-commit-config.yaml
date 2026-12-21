@@ -1,7 +1,7 @@
 ci:
   autofix_prs: true
   autoupdate_schedule: weekly
-  skip: [ty-check, reject-protected-branch-push, local-trivy-config]
+  skip: [ty-check, local-trivy-config]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -74,14 +74,6 @@ repos:
         entry: uv run ty check src
         types: [python]
         pass_filenames: false
-
-      - id: reject-protected-branch-push
-        name: Reject Direct Push to main
-        entry: scripts/hooks/reject-protected-branch-push.sh
-        language: script
-        stages: [pre-push]
-        pass_filenames: false
-        always_run: true
 
       - id: local-trivy-config
         name: Run Trivy Config Scan

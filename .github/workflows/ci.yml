@@ -37,6 +37,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -75,6 +77,29 @@ jobs:
           restore-keys: |
             pre-commit-${{ runner.os }}-
 
+      - name: Verify PR Version Bump
+        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_REF}"
+          uv run python -c "
+          import os, subprocess, tomllib
+          from pathlib import Path
+          from packaging.version import Version
+
+          base_ref = os.environ['BASE_REF']
+          base_cz = subprocess.check_output(
+              ['git', 'show', f'origin/{base_ref}:.cz.toml'], text=True
+          )
+          base_ver = Version(tomllib.loads(base_cz)['tool']['commitizen']['version'])
+          cz_ver = Version(tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version'])
+          py_ver = Version(tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
+          assert cz_ver == py_ver, f'.cz.toml ({cz_ver}) != pyproject.toml ({py_ver})'
+          assert cz_ver > base_ver, f'PR must bump version above origin/{base_ref} ({base_ver}); got {cz_ver}'
+          print(f'Verified PR version bump: {base_ver} -> {cz_ver}')
+          "
+
       - name: Run Pre-commit Checks
         env:
           SKIP: no-commit-to-branch
@@ -100,6 +125,7 @@ jobs:
   build-image:
     name: Build Image
     needs: [static-checks]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       IMAGE_TAG: ${{ github.sha }}
@@ -178,19 +204,3 @@ jobs:
 
       - name: Run Integration Tests
         run: bash tests/integration_test.sh "${{ github.sha }}"
-
-  release:
-    name: Release Tag
-    needs: [secrets, static-checks, vulnerability-scan, integration-tests]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-
-      - name: Tag Release (if version was bumped)
-        run: bash scripts/tag-release.sh

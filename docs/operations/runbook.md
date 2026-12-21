@@ -107,24 +107,9 @@ persistence, Jena CLI offline query, config mount override.
 
 ## Data Management
 
-### Backup
-
-```bash
-bash pipelines/backup.sh
-```
-
-Output: `.local/backups/fuseki-data-YYYYMMDD-HHMMSS.tar.gz`.
-
 For transaction-safe backups, stop the container and use `tdb2.tdbbackup` (see
-[operations guide](operations.md#transaction-safe-backup-cli-tools)).
-
-### Restore
-
-```bash
-bash scripts/manage-container.sh stop dev
-bash pipelines/restore.sh .local/backups/fuseki-data-YYYYMMDD-HHMMSS.tar.gz
-bash scripts/manage-container.sh start dev
-```
+[operations guide](operations.md#transaction-safe-backup-cli-tools)). Automated backup/restore tooling is tracked in
+issues `#31` and `#32`.
 
 ---
 

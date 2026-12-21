@@ -16,13 +16,9 @@ required_files=(
   "$DB_DIR/scripts/build-image.sh"
   "$DB_DIR/scripts/manage-container.sh"
   "$DB_DIR/scripts/prune-images.sh"
-  "$DB_DIR/scripts/tag-release.sh"
-  "$DB_DIR/scripts/hooks/reject-protected-branch-push.sh"
   "$DB_DIR/ci-tools.env"
   "$DB_DIR/pyproject.toml"
   "$DB_DIR/uv.lock"
-  "$DB_DIR/pipelines/backup.sh"
-  "$DB_DIR/pipelines/restore.sh"
   "$DB_DIR/docs/operations/operations.md"
   "$DB_DIR/docs/operations/runbook.md"
   "$DB_DIR/docs/architecture/overview.md"
@@ -45,8 +41,6 @@ done
 shell_scripts=(
   "$DB_DIR/entrypoint.sh"
   "$DB_DIR/scripts"/*.sh
-  "$DB_DIR/scripts/hooks"/*.sh
-  "$DB_DIR/pipelines"/*.sh
   "$DB_DIR/tests"/*.sh
 )
 
