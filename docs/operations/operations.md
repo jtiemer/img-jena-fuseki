@@ -92,8 +92,25 @@ Default users:
 | `admin` | `change-me` | Full access (`*`) |
 | `reader` | `change-me` | Read-only (`sparql:query`, `gsp:read`, `shacl:validate`) |
 
-**Production**: mount a custom `shiro.ini` with unique SHA-256 hashed passwords at `/fuseki/config/shiro.ini:ro`.
-Generate hashes: `echo -n "password" | sha256sum`.
+**Fail-closed startup guard**: the container refuses to start if `shiro.ini` still contains the shipped development
+hashes (`change-me`). For local development only, opt in explicitly with `-e ALLOW_DEFAULT_CREDENTIALS=true`.
+
+**Production**: mount a custom `shiro.ini` with unique salted password hashes at `/fuseki/config/shiro.ini:ro` (for
+enterprise SSO via Azure AD / Entra ID OIDC/SAML, see issue `#29`). Generate salted Shiro `PasswordMatcher` hashes
+using either:
+
+- **Argon2id (recommended, Shiro 2 CLI hasher)**: `java -jar shiro-tools-hasher-<version>-cli.jar -p` (outputs
+  `"$shiro2$argon2id$..."`).
+- **Salted 500,000-iteration SHA-256 (stdlib Python, zero extra tooling)**:
+  ```bash
+  python3 -c 'import base64, getpass, hashlib, os
+  salt = os.urandom(16)
+  h = hashlib.sha256(salt + getpass.getpass().encode()).digest()
+  for _ in range(499999): h = hashlib.sha256(h).digest()
+  print(f"\"$shiro1$SHA-256$500000${base64.b64encode(salt).decode()}${base64.b64encode(h).decode()}\"")'
+  ```
+
+Wrap `$shiro1$` / `$shiro2$` hashes in double quotes inside `[users]`.
 
 ## Apache Jena CLI Tools
 

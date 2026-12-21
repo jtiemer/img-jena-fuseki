@@ -64,7 +64,7 @@ trap 'rmdir "$TEST_STATE_LOCK" 2>/dev/null || true' EXIT
 
 # Preserve caller-exported overrides (e.g. `FUSEKI_PORT=3031 ...`); .env.run
 # must only fill in values the caller did not already set.
-overridable_vars=(CONTAINER_NAME IMAGE_NAME IMAGE_TAG FUSEKI_PORT FUSEKI_ENDPOINT_HEALTH FUSEKI_CONFIG_VOLUME REQUIRE_LUCENE JVM_ARGS LOGGING)
+overridable_vars=(CONTAINER_NAME IMAGE_NAME IMAGE_TAG FUSEKI_PORT FUSEKI_ENDPOINT_HEALTH FUSEKI_CONFIG_VOLUME REQUIRE_LUCENE ALLOW_DEFAULT_CREDENTIALS JVM_ARGS LOGGING)
 for var in "${overridable_vars[@]}"; do
   if [ -n "${!var+x}" ]; then
     eval "_override_${var}=\${${var}}"
@@ -348,9 +348,11 @@ build_container_args() {
       echo "ERROR: FUSEKI_CONFIG_VOLUME is not set in .env.run" >&2
       exit 1
     fi
+    [[ -n "${ALLOW_DEFAULT_CREDENTIALS:-}" ]] && ARGS+=(-e "ALLOW_DEFAULT_CREDENTIALS=${ALLOW_DEFAULT_CREDENTIALS}")
     ARGS+=(-v "${DEV_DATA_VOLUME}:/fuseki/data")
     ARGS+=(-v "${FUSEKI_CONFIG_VOLUME}:/fuseki/config:ro")
   else
+    ARGS+=(-e "ALLOW_DEFAULT_CREDENTIALS=${ALLOW_DEFAULT_CREDENTIALS:-true}")
     ARGS+=(-v "${TEST_DATA_VOLUME}:/fuseki/data")
     ARGS+=(-v "${ROOT_DIR}/config:/fuseki/config:ro")
   fi

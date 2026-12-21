@@ -30,7 +30,8 @@ The image ships with:
     * Graph Store Protocol (read/write): `/default/data` (`admin` only)
     * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
     * Server Info & Admin: `/$/server`, `/$/**` (`admin` only)
-* Default users (`config/shiro.ini`, SHA-256 hashed passwords):
+* Default users (`config/shiro.ini`, salted 500,000-iteration SHA-256 via Shiro `PasswordMatcher`; blocked at startup
+  unless `ALLOW_DEFAULT_CREDENTIALS=true` is explicitly set for local development):
     * `admin` / `change-me` (unrestricted)
     * `reader` / `change-me` (read-only: query, GSP read, SHACL validation)
 * Console and structured JSON logging via log4j2
