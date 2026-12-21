@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import urllib.parse
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,7 @@ def _sparql_query(
     sparql: str,
     *,
     auth: tuple[str, str] | None = ADMIN_AUTH,
+    accept: str = "application/sparql-results+json",
 ) -> FusekiResponse:
     qs = urllib.parse.urlencode({"query": sparql})
     resp = http_request(
@@ -41,7 +43,7 @@ def _sparql_query(
         inst.port,
         "GET",
         f"/default/query?{qs}",
-        headers={"Accept": "application/sparql-results+json"},
+        headers={"Accept": accept},
         auth=auth,
     )
     assert resp is not None, "failed to reach Fuseki /default/query"
@@ -79,7 +81,9 @@ def seeded_fuseki(fuseki_instance: FusekiInstance) -> FusekiInstance:
         INSERT DATA {
           <http://example.org/test/item1> rdfs:label "fuseki integration test item" ;
                                           skos:prefLabel "preferred ontology concept" ;
-                                          rdfs:comment "detailed description for text_long index" .
+                                          skos:altLabel "alternate synonym term" ;
+                                          rdfs:comment "detailed description for text_long index" ;
+                                          skos:definition "formal conceptual definition for long search" .
           GRAPH <http://example.org/namedgraph> {
             <http://example.org/test/item2> rdfs:label "named graph test item" .
           }
@@ -164,40 +168,79 @@ def test_sparql_update_and_graph_isolation(seeded_fuseki: FusekiInstance) -> Non
     assert named_labels == ["named graph test item"]
 
 
+@pytest.mark.capability("sparql_query_update")
+def test_sparql_query_forms_and_content_negotiation(seeded_fuseki: FusekiInstance) -> None:
+    # ASK (true & false)
+    ask_true = _sparql_query(
+        seeded_fuseki,
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> ASK { <http://example.org/test/item1> rdfs:label ?l }",
+    )
+    assert ask_true.status == 200 and ask_true.json()["boolean"] is True
+
+    ask_false = _sparql_query(
+        seeded_fuseki,
+        "ASK { <http://example.org/test/does-not-exist> ?p ?o }",
+    )
+    assert ask_false.status == 200 and ask_false.json()["boolean"] is False
+
+    # CONSTRUCT (Turtle & JSON-LD)
+    construct_q = (
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+        "CONSTRUCT { <http://example.org/test/item1> rdfs:label ?l } "
+        "WHERE { <http://example.org/test/item1> rdfs:label ?l }"
+    )
+    ttl_resp = _sparql_query(seeded_fuseki, construct_q, accept="text/turtle")
+    assert ttl_resp.status == 200 and "fuseki integration test item" in ttl_resp.body
+
+    jsonld_resp = _sparql_query(seeded_fuseki, construct_q, accept="application/ld+json")
+    assert jsonld_resp.status == 200
+    parsed_jsonld = json.loads(jsonld_resp.body)
+    assert parsed_jsonld and "fuseki integration test item" in jsonld_resp.body
+
+    # DESCRIBE (RDF/XML)
+    describe_resp = _sparql_query(
+        seeded_fuseki,
+        "DESCRIBE <http://example.org/test/item1>",
+        accept="application/rdf+xml",
+    )
+    assert describe_resp.status == 200
+    root = ET.fromstring(describe_resp.body)  # noqa: S314 - controlled local container response
+    assert "RDF" in root.tag and "fuseki integration test item" in describe_resp.body
+
+    # SELECT (CSV)
+    csv_resp = _sparql_query(
+        seeded_fuseki,
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+        "SELECT ?label WHERE { <http://example.org/test/item1> rdfs:label ?label }",
+        accept="text/csv",
+    )
+    assert csv_resp.status == 200
+    csv_lines = [line.strip() for line in csv_resp.body.splitlines() if line.strip()]
+    assert csv_lines[0] == "label"
+    assert any("fuseki integration test item" in line for line in csv_lines[1:])
+
+
 @pytest.mark.capability("lucene_fulltext")
 def test_lucene_fulltext_text_skos_text_long_and_negative(seeded_fuseki: FusekiInstance) -> None:
-    resp_short = _sparql_query(
-        seeded_fuseki,
-        """
-        PREFIX text: <http://jena.apache.org/text#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-        SELECT ?s ?label WHERE { (?s ?score ?label) text:query (rdfs:label "integration") . }
-        """,
-    )
-    assert resp_short.status == 200
-    assert any("integration" in b["label"]["value"] for b in resp_short.json()["results"]["bindings"])
-
-    resp_skos = _sparql_query(
-        seeded_fuseki,
-        """
-        PREFIX text: <http://jena.apache.org/text#>
-        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-        SELECT ?s ?pref WHERE { (?s ?score ?pref) text:query (skos:prefLabel "ontology") . }
-        """,
-    )
-    assert resp_skos.status == 200
-    assert any("ontology" in b["pref"]["value"] for b in resp_skos.json()["results"]["bindings"])
-
-    resp_long = _sparql_query(
-        seeded_fuseki,
-        """
-        PREFIX text: <http://jena.apache.org/text#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-        SELECT ?s ?comment WHERE { (?s ?score ?comment) text:query (rdfs:comment "text_long") . }
-        """,
-    )
-    assert resp_long.status == 200
-    assert any("text_long" in b["comment"]["value"] for b in resp_long.json()["results"]["bindings"])
+    predicate_checks = [
+        ("rdfs:label", "integration", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>"),
+        ("skos:prefLabel", "ontology", "PREFIX skos: <http://www.w3.org/2004/02/skos/core#>"),
+        ("skos:altLabel", "synonym", "PREFIX skos: <http://www.w3.org/2004/02/skos/core#>"),
+        ("rdfs:comment", "text_long", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>"),
+        ("skos:definition", "conceptual", "PREFIX skos: <http://www.w3.org/2004/02/skos/core#>"),
+    ]
+    for predicate, token, prefix in predicate_checks:
+        resp = _sparql_query(
+            seeded_fuseki,
+            f"""
+            PREFIX text: <http://jena.apache.org/text#>
+            {prefix}
+            SELECT ?s ?val WHERE {{ (?s ?score ?val) text:query ({predicate} "{token}") . }}
+            """,
+        )
+        assert resp.status == 200, f"Lucene query failed for {predicate}"
+        bindings = resp.json()["results"]["bindings"]
+        assert any(token in b["val"]["value"] for b in bindings), f"expected Lucene hit for {predicate} ({token})"
 
     resp_miss = _sparql_query(
         seeded_fuseki,
@@ -560,6 +603,129 @@ def test_persistence_across_restart_and_offline_tdb2_cli(seeded_fuseki: FusekiIn
         assert wait_for_healthy(seeded_fuseki.host, seeded_fuseki.port, timeout=45.0) is not None
 
 
+@pytest.mark.capability("jena_cli_offline")
+@pytest.mark.capability("lucene_fulltext")
+@pytest.mark.capability("persistence_restart")
+def test_tdb2_bulk_load_textindexer_and_compaction(seeded_fuseki: FusekiInstance, tmp_path: Path) -> None:
+    """Verify offline tdb2.tdbloader -> jena.textindexer -> tdb2.tdbcompact and online /$/compact."""
+    rt = seeded_fuseki.runtime
+    import_dir = tmp_path / "bulk-import"
+    import_dir.mkdir(mode=0o755)
+    nt_file = import_dir / "bulk.nt"
+    nt_file.write_text(
+        "<http://example.org/test/bulk1> <http://www.w3.org/2000/01/rdf-schema#label> "
+        '"offline bulkloaded lucene zebra" .\n',
+        encoding="utf-8",
+    )
+    import_dir.chmod(0o755)
+    nt_file.chmod(0o644)
+
+    run_cmd([rt, "stop", seeded_fuseki.container], capture=True)
+    try:
+        # 1. Offline bulk load into TDB2
+        run_cmd(
+            [
+                rt,
+                "run",
+                "--rm",
+                "--read-only",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "--entrypoint",
+                "tdb2.tdbloader",
+                "-v",
+                f"{seeded_fuseki.volume}:/fuseki/data",
+                "-v",
+                f"{import_dir}:/import:ro",
+                seeded_fuseki.image,
+                "--loc=/fuseki/data/default",
+                "/import/bulk.nt",
+            ],
+            capture=True,
+        )
+
+        # 2. Offline Lucene re-index so bulk-loaded triples are searchable via text:query
+        run_cmd(
+            [
+                rt,
+                "run",
+                "--rm",
+                "--read-only",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "--entrypoint",
+                "/custom-jre/bin/java",
+                "-v",
+                f"{seeded_fuseki.volume}:/fuseki/data",
+                seeded_fuseki.image,
+                "-cp",
+                "/fuseki/app/fuseki-server.jar",
+                "jena.textindexer",
+                "--desc=/fuseki/config/config.ttl",
+            ],
+            capture=True,
+        )
+
+        # 3. Offline TDB2 compaction
+        run_cmd(
+            [
+                rt,
+                "run",
+                "--rm",
+                "--read-only",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "--entrypoint",
+                "tdb2.tdbcompact",
+                "-v",
+                f"{seeded_fuseki.volume}:/fuseki/data",
+                seeded_fuseki.image,
+                "--loc=/fuseki/data/default",
+            ],
+            capture=True,
+        )
+    finally:
+        run_cmd([rt, "start", seeded_fuseki.container], capture=True)
+        assert wait_for_healthy(seeded_fuseki.host, seeded_fuseki.port, timeout=45.0) is not None
+
+    # Verify bulk-loaded triple via SPARQL SELECT and Lucene fulltext search
+    bulk_sparql = _sparql_query(
+        seeded_fuseki,
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+        "SELECT ?label WHERE { <http://example.org/test/bulk1> rdfs:label ?label }",
+    )
+    assert bulk_sparql.status == 200 and "offline bulkloaded lucene zebra" in bulk_sparql.body
+
+    bulk_lucene = _sparql_query(
+        seeded_fuseki,
+        """
+        PREFIX text: <http://jena.apache.org/text#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?s ?label WHERE { (?s ?score ?label) text:query (rdfs:label "zebra") . }
+        """,
+    )
+    assert bulk_lucene.status == 200
+    assert any("zebra" in b["label"]["value"] for b in bulk_lucene.json()["results"]["bindings"])
+
+    # 4. Online compaction via admin API (/$/compact/default)
+    compact_resp = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/$/compact/default",
+        auth=ADMIN_AUTH,
+    )
+    assert compact_resp is not None and compact_resp.status == 200
+
+    # Verify data remains intact after online compaction
+    post_compact = _sparql_query(
+        seeded_fuseki,
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+        "SELECT ?label WHERE { <http://example.org/test/item1> rdfs:label ?label }",
+    )
+    assert post_compact.status == 200 and "fuseki integration test item" in post_compact.body
+
+
 # ── Standalone Security, Config Override & Structured Logging Probes ─────────
 
 
@@ -776,7 +942,14 @@ def test_console_json_encodes_java_exception_stack_traces(runtime: str, test_ima
         "}\n",
         encoding="utf-8",
     )
-    run_cmd(["javac", "--release", "17", "-cp", str(jar_path), "-d", str(probe_dir), str(java_src)], capture=True)
+    javac_ver_out = run_cmd(["javac", "-version"], capture=True).stdout
+    ver_match = re.search(r"(\d+)", javac_ver_out)
+    host_jdk_major = int(ver_match.group(1)) if ver_match else 0
+    javac_cmd = ["javac"]
+    if host_jdk_major > 25:
+        javac_cmd.extend(["--release", "21"])
+    javac_cmd.extend(["-cp", str(jar_path), "-d", str(probe_dir), str(java_src)])
+    run_cmd(javac_cmd, capture=True)
     jar_path.unlink()
     probe_dir.chmod(0o755)
     (probe_dir / "JsonExceptionProbe.class").chmod(0o644)

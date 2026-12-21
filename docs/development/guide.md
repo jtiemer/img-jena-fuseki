@@ -103,9 +103,11 @@ Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_V
   all `pgfuseki` CLI modules. Runs in <1 second with zero network calls.
 - **Container integration tests** (`uv run pytest -m integration -v`): verifies the OCI image contract (UID/GID
   `10001:10001`, custom JRE, Jena CLI, no `.bat`/`.cmd` files), runtime/security guards (`--read-only`,
-  `REQUIRE_LUCENE`, fail-closed default credentials, salted `shiro.ini` override, Shiro RBAC), structured
-  `ConsoleJson` exception encoding, SPARQL query/update, graph isolation, Lucene `text`/`text_long`, GSP, SHACL,
-  restart persistence, and offline `tdb2.tdbquery`, printing a capability coverage summary (`tests/capabilities.yaml`).
+  `REQUIRE_LUCENE`, fail-closed default credentials, salted `shiro.ini` override, 3-role Shiro RBAC), structured
+  `ConsoleJson` exception encoding, SPARQL `SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE` + content negotiation, SPARQL Update,
+  graph isolation, Lucene fulltext across all 5 configured predicates (`text` & `text_long`), GSP, SHACL, restart
+  persistence, offline `tdb2.tdbquery`/`tdb2.tdbloader`/`jena.textindexer`/`tdb2.tdbcompact`, and online
+  `/$/compact/default`, printing a capability coverage summary (`tests/capabilities.yaml`).
 
 ## Pre-Commit Hooks
 

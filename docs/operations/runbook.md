@@ -98,9 +98,11 @@ security, RDF/Lucene/GSP/SHACL, persistence, CLI, and JSON logging checks, and t
 uv run pytest -m integration -v
 ```
 
-Test coverage: OCI image contract, RBAC & fail-closed credentials, SPARQL query/update, named-graph isolation, Lucene
-search (`text` and `text_long`), GSP read/write, SHACL validation, restart persistence, Jena CLI offline query,
-config mount override, and `ConsoleJson` Java exception encoding.
+Test coverage: OCI image contract, 3-role RBAC & fail-closed credentials, SPARQL `SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE`
+with content negotiation, SPARQL Update, named-graph isolation, Lucene search across all 5 configured predicates
+(`rdfs:label`, `skos:prefLabel`, `skos:altLabel`, `rdfs:comment`, `skos:definition`), GSP read/write/delete, SHACL
+validation, restart persistence, offline `tdb2.tdbquery`/`tdb2.tdbloader`/`jena.textindexer`/`tdb2.tdbcompact`,
+online `/$/compact/default`, config mount override, and `ConsoleJson` Java exception encoding.
 
 ---
 
