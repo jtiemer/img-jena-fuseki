@@ -13,9 +13,9 @@
 
 <#service_main> rdf:type fuseki:Service ;
     fuseki:name "default" ;
-    fuseki:endpoint [ fuseki:operation fuseki:query  ; fuseki:name "query" ] ;
+    fuseki:endpoint [ fuseki:operation fuseki:query  ; fuseki:name "query"  ] ;
     fuseki:endpoint [ fuseki:operation fuseki:update ; fuseki:name "update" ] ;
-    fuseki:endpoint [ fuseki:operation fuseki:gsp-r  ; fuseki:name "data"   ] ;
+    fuseki:endpoint [ fuseki:operation fuseki:gsp-r  ; fuseki:name "get"    ] ;
     fuseki:endpoint [ fuseki:operation fuseki:gsp-rw ; fuseki:name "data"   ] ;
     fuseki:endpoint [ fuseki:operation fuseki:shacl  ; fuseki:name "shacl"  ] ;
     fuseki:dataset <#dataset_text> .

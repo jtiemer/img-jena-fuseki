@@ -23,15 +23,16 @@ The image ships with:
 * Lucene fulltext search on `rdfs:label`, `skos:prefLabel`, `skos:altLabel` (field `text`) and `rdfs:comment`,
   `skos:definition` (field `text_long`)
 * HTTP API endpoints (port 3030, Basic Auth required unless noted):
-    * SPARQL 1.1 Query: `/default/query`
-    * SPARQL 1.1 Update: `/default/update`
-    * SHACL Validation: `/default/shacl`
-    * Graph Store Protocol: `/default/data`
+    * SPARQL 1.1 Query: `/default/query` (`admin`, `reader`)
+    * SPARQL 1.1 Update: `/default/update` (`admin` only)
+    * SHACL Validation: `/default/shacl` (`admin`, `reader`)
+    * Graph Store Protocol (read-only): `/default/get` (`admin`, `reader`)
+    * Graph Store Protocol (read/write): `/default/data` (`admin` only)
     * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
-    * Status: `/$/status`
+    * Server Info & Admin: `/$/server`, `/$/**` (`admin` only)
 * Default users (`config/shiro.ini`, SHA-256 hashed passwords):
     * `admin` / `change-me` (unrestricted)
-    * `reader` / `change-me` (query only)
+    * `reader` / `change-me` (read-only: query, GSP read, SHACL validation)
 * Console and structured JSON logging via log4j2
 * Security defaults:
     * Read-only root filesystem (`--read-only`)

@@ -47,12 +47,13 @@ Exposed on port `3030`:
 
 | Endpoint | Auth | Description |
 |---|---|---|
-| `/<dataset>/query` | Basic Auth | SPARQL 1.1 Query |
-| `/<dataset>/update` | Basic Auth | SPARQL 1.1 Update |
-| `/<dataset>/shacl` | Basic Auth | SHACL Validation |
-| `/<dataset>/data` | Basic Auth | Graph Store Protocol (read/write) |
+| `/<dataset>/query` | Basic Auth (`admin`, `reader`) | SPARQL 1.1 Query |
+| `/<dataset>/update` | Basic Auth (`admin`) | SPARQL 1.1 Update |
+| `/<dataset>/shacl` | Basic Auth (`admin`, `reader`) | SHACL Validation |
+| `/<dataset>/get` | Basic Auth (`admin`, `reader`) | Graph Store Protocol (read-only) |
+| `/<dataset>/data` | Basic Auth (`admin`) | Graph Store Protocol (read/write) |
 | `/$/ping` | None | Health check (returns ISO 8601 timestamp; confirms vital signs) |
-| `/$/status` | Basic Auth | Server status and metrics |
+| `/$/server` | Basic Auth (`admin`) | Server status and dataset metadata (`/$/**` restricted to `admin`) |
 
 ## Environment Variables
 

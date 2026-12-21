@@ -80,15 +80,17 @@ This generates a `.nq.gz` dump file inside the TDB2 directory.
 
 | Path | Access |
 |---|---|
-| `/$/status`, `/$/ping` | Anonymous |
-| All other paths | HTTP Basic Auth required |
+| `/$/ping` | Anonymous |
+| `/$/**` (including `/$/server`, `/$/datasets`, `/$/stats`) | HTTP Basic Auth (`admin` role) |
+| `/*/query`, `/*/get`, `/*/shacl` | HTTP Basic Auth (`read` or `admin` role) |
+| `/*/update`, `/*/data`, `/**` | HTTP Basic Auth (`admin` role) |
 
 Default users:
 
 | User | Password | Role |
 |---|---|---|
-| `admin` | `change-me` | Full access |
-| `reader` | `change-me` | Query only |
+| `admin` | `change-me` | Full access (`*`) |
+| `reader` | `change-me` | Read-only (`sparql:query`, `gsp:read`, `shacl:validate`) |
 
 **Production**: mount a custom `shiro.ini` with unique SHA-256 hashed passwords at `/fuseki/config/shiro.ini:ro`.
 Generate hashes: `echo -n "password" | sha256sum`.
