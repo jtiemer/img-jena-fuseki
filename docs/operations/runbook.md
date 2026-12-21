@@ -183,7 +183,7 @@ docker exec -it fuseki-dev tdb2.tdbquery \
 ### Container permission errors
 
 On Linux, `mktemp -d` creates directories with mode 700 owned by the host UID. If mounting into the container as a
-config override, ensure the directory is readable by UID 100:
+config override, ensure the directory is readable by UID 10001:
 
 ```bash
 chmod 755 /path/to/config/dir

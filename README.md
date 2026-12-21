@@ -35,7 +35,7 @@ The image ships with:
 * Console and structured JSON logging via log4j2
 * Security defaults:
     * Read-only root filesystem (`--read-only`)
-    * Non-privileged user `fuseki` (UID 100, GID 101)
+    * Non-privileged user `fuseki` (UID 10001, GID 10001)
     * `/fuseki/data` and `/fuseki/run` writable; `/tmp` on `tmpfs`
 
 ## Documentation

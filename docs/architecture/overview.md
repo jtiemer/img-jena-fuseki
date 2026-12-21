@@ -25,13 +25,13 @@ respectable, fully accounted-for arrangement.
 ### Stage 2: Runtime (`alpine:3.24`)
 
 1. Installs minimal system utilities (`ca-certificates`, `tzdata`, `bash`, `curl`).
-2. Creates non-privileged user `fuseki` (UID 100, GID 101).
+2. Creates non-privileged user `fuseki` (UID 10001, GID 10001).
 3. Copies custom JRE, Fuseki binaries, Jena CLI tools, entrypoint, and configuration files.
 4. Final image size: ~167 MB.
 
 ## Security Model
 
-- **Unprivileged Execution**: Runs as user `fuseki` (UID 100, GID 101). No root access in the runtime container.
+- **Unprivileged Execution**: Runs as user `fuseki` (UID 10001, GID 10001). No root access in the runtime container.
 - **Read-Only Root Filesystem**: Compatible with `--read-only`. Writable paths:
     - `/fuseki/data` — persistent database volume.
     - `/fuseki/run` — ephemeral `tmpfs` for runtime state and Shiro symlink.

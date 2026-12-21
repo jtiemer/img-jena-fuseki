@@ -127,13 +127,13 @@ docker run --rm -v fuseki-dev-data:/fuseki/data fuseki:latest \
 
 ### Non-Privileged User
 
-Runs as `fuseki` (UID 100, GID 101). Kubernetes Pod security context:
+Runs as `fuseki` (UID 10001, GID 10001). Kubernetes Pod security context:
 
 ```yaml
 securityContext:
   runAsNonRoot: true
-  runAsUser: 100
-  runAsGroup: 101
+  runAsUser: 10001
+  runAsGroup: 10001
 ```
 
 ### Read-Only Root Filesystem
