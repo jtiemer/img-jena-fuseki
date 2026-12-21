@@ -1,7 +1,5 @@
 """Fast offline smoke tests verifying repository scaffolding, configs, and metadata."""
 
-from __future__ import annotations
-
 import configparser
 import subprocess
 import tomllib

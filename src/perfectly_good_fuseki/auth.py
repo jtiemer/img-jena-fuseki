@@ -1,7 +1,5 @@
 """Salted password hashing helpers compatible with Apache Shiro `PasswordMatcher`."""
 
-from __future__ import annotations
-
 import base64
 import hashlib
 import hmac
@@ -42,7 +40,7 @@ def verify_shiro1_sha256_hash(password: str, encoded: str) -> bool:
     try:
         iterations = int(parts[3])
         salt = base64.b64decode(parts[4].encode("ascii"), validate=True)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return False
     if iterations < 1:
         return False

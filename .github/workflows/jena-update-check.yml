@@ -28,10 +28,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       - name: Sync Locked Dev Environment
-        run: uv sync --locked --python 3.12 --group dev
+        run: uv sync --locked --python 3.14 --group dev
 
       - name: Check Upstream Release & OSV Advisories
         run: |

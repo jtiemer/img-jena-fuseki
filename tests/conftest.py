@@ -1,7 +1,5 @@
 """Shared pytest fixtures and capability coverage reporting."""
 
-from __future__ import annotations
-
 import os
 import uuid
 from collections.abc import Iterator

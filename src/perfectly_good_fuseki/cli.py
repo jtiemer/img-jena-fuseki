@@ -1,7 +1,5 @@
 """Repo-local Python development CLI (`uv run pgfuseki`)."""
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import getpass

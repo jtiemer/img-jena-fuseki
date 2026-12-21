@@ -1,7 +1,5 @@
 """Container runtime autodetection (podman/docker), inspection, and TCP port probing."""
 
-from __future__ import annotations
-
 import errno
 import json
 import os

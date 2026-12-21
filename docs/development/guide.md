@@ -142,8 +142,10 @@ GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into 
 1. **Secret Scan** (all triggers) — checks out full git history (`fetch-depth: 0`) and runs Gitleaks across commit
    history.
 2. **Static Checks** (all triggers) — verifies `.cz.toml == pyproject.toml` version parity, syncs the locked `uv` dev
-   environment (`pyproject.toml`/`uv.lock`), installs checksum-verified Hadolint/Trivy (`ci-tools.env`), and runs
-   `pre-commit run --all-files`, `ruff`, `ty`, offline `pytest`, and `trivy config` (`CRITICAL`/`HIGH`).
+   environment (`pyproject.toml`/`uv.lock`, Python `>=3.14`), installs checksum-verified Hadolint/Trivy (`ci-tools.env`),
+   and runs `pre-commit run --all-files`, `ruff`, `ty`, offline `pytest`, and `trivy config` (`CRITICAL`/`HIGH`). On
+   manual `workflow_dispatch` and pre-release (`release.yml`), offline unit/smoke checks also run across the supported
+   Python compatibility matrix (`3.14`, `3.15`).
 3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once via
    `uv run pgfuseki image build` and exports it as a short-lived workflow artifact.
 4. **Vulnerability Scan** (`push` to `main` and `workflow_dispatch` only) — scans the exported image artifact with

@@ -1,7 +1,5 @@
 """Unit tests for `pgfuseki dev` container lifecycle and `pgfuseki data` TDB2 wrappers."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

@@ -1,7 +1,5 @@
 """Resilient stdlib HTTP client and health probes for Apache Jena/Fuseki."""
 
-from __future__ import annotations
-
 import base64
 import http.client
 import json
@@ -55,7 +53,7 @@ def http_request(
         raw = resp.read().decode("utf-8", errors="replace")
         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
         return FusekiResponse(status=resp.status, body=raw, headers=resp_headers)
-    except (http.client.HTTPException, OSError):
+    except http.client.HTTPException, OSError:
         return None
     finally:
         if conn is not None:

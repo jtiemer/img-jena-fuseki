@@ -1,7 +1,5 @@
 """TTY-aware ANSI styling helpers honoring `NO_COLOR` and `FORCE_COLOR`."""
 
-from __future__ import annotations
-
 import os
 import sys
 from typing import TextIO

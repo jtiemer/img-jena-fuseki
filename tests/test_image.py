@@ -1,7 +1,5 @@
 """Unit tests for `pgfuseki image` build, version resolution, and prune helpers."""
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

@@ -18,8 +18,36 @@ permissions:
   contents: read
 
 jobs:
+  python-matrix:
+    name: Verify Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install "${{ matrix.python-version }}"
+
+      - name: Sync & Verify Python Checks
+        run: |
+          uv sync --locked --python "${{ matrix.python-version }}" --group dev
+          uv run --python "${{ matrix.python-version }}" ruff check src tests
+          uv run --python "${{ matrix.python-version }}" ruff format --check src tests
+          uv run --python "${{ matrix.python-version }}" ty check src
+          uv run --python "${{ matrix.python-version }}" pytest -v
+
   prepare-release:
     name: Verify Metadata & Build Release Artifacts
+    needs: [python-matrix]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -33,14 +61,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
-      - name: Sync & Verify Python Checks
-        run: |
-          uv sync --locked --python 3.12 --group dev
-          uv run ruff check src tests
-          uv run ty check src
-          uv run pytest -v
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python 3.14 --group dev
 
       - name: Verify Release Tag Matches Version Metadata
         env:

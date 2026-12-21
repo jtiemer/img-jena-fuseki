@@ -1,7 +1,5 @@
 """Pinned Apache Jena / Fuseki version management, upstream checks, and OSV security advisories."""
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -101,7 +99,7 @@ def _fetch_text(url: str, *, timeout: float = 10.0) -> str | None:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - HTTPS enforced above
             return resp.read().decode("utf-8", errors="replace")
-    except (urllib.error.URLError, OSError, TimeoutError):
+    except urllib.error.URLError, OSError, TimeoutError:
         return None
 
 
@@ -111,7 +109,7 @@ def _url_exists(url: str, *, timeout: float = 10.0) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - HTTPS enforced above
             return 200 <= resp.status < 400
-    except (urllib.error.URLError, OSError, TimeoutError):
+    except urllib.error.URLError, OSError, TimeoutError:
         return False
 
 
@@ -132,7 +130,7 @@ def _post_json(url: str, payload: dict[str, Any], *, timeout: float = 10.0) -> d
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - HTTPS enforced above
             parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
             return parsed if isinstance(parsed, dict) else None
-    except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError):
+    except urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError:
         return None
 
 
@@ -367,7 +365,7 @@ def _read_cache() -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return None
 
 

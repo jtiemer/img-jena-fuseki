@@ -1,7 +1,5 @@
 """Unit tests for the core `pgfuseki` Python dev CLI modules."""
 
-from __future__ import annotations
-
 import io
 import json
 import os

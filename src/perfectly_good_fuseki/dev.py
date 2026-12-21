@@ -1,7 +1,5 @@
 """Development container lifecycle (`pgfuseki dev`) and lock-safe TDB2 CLI wrappers (`pgfuseki data`)."""
 
-from __future__ import annotations
-
 import json
 import os
 import sys

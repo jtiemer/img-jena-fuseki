@@ -1,7 +1,5 @@
 """End-to-end container integration tests (run via `uv run pytest -m integration -v`)."""
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
