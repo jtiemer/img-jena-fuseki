@@ -60,6 +60,8 @@ TEST_STATE_FILE="$ROOT_DIR/.manage-container-test.state"
 # Default credentials matching the shipped shiro.ini; override for production.
 FUSEKI_ADMIN_USER="${FUSEKI_ADMIN_USER:-admin}"
 FUSEKI_ADMIN_PASS="${FUSEKI_ADMIN_PASS:-change-me}"
+FUSEKI_READER_USER="${FUSEKI_READER_USER:-reader}"
+FUSEKI_READER_PASS="${FUSEKI_READER_PASS:-change-me}"
 DATASET="default"
 
 PASS=0
@@ -274,6 +276,88 @@ if printf '%s' "$SHACL_INVALID_RESULT" | grep -Eq 'sh:conforms[[:space:]]+false'
   pass "SHACL validation reports conforms=false with the expected violation for data that fails the shape"
 else
   fail "SHACL validation did not report the expected violation (response: ${SHACL_INVALID_RESULT})"
+fi
+
+# ── 11b. RBAC enforcement (unauthenticated, reader, admin) ────────────────────
+ANON_QUERY_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -G "${BASE_URL}/${DATASET}/query" \
+  --data-urlencode "query=SELECT * WHERE { } LIMIT 1")
+ANON_STATUS_CODE=$(curl -o /dev/null -s -w "%{http_code}" \
+  "${BASE_URL}/\$/status")
+if [[ "$ANON_QUERY_STATUS" == "401" ]] && [[ "$ANON_STATUS_CODE" == "401" ]]; then
+  pass "unauthenticated requests to query and /\$/status are rejected with 401"
+else
+  fail "unauthenticated requests returned unexpected statuses (query=${ANON_QUERY_STATUS}, status=${ANON_STATUS_CODE})"
+fi
+
+READER_QUERY_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -G "${BASE_URL}/${DATASET}/query" \
+  --data-urlencode "query=SELECT * WHERE { } LIMIT 1")
+if [[ "$READER_QUERY_STATUS" == "200" ]]; then
+  pass "reader role can query ${DATASET}/query (200)"
+else
+  fail "reader query returned HTTP ${READER_QUERY_STATUS} (expected 200)"
+fi
+
+READER_GSP_GET_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -H "Accept: text/turtle" \
+  "${BASE_URL}/${DATASET}/get?default")
+READER_GSP_GET_POST=$(printf '%s' "$GSP_DEFAULT_BODY" | curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -X POST -H "Content-Type: text/turtle" \
+  --data-binary @- \
+  "${BASE_URL}/${DATASET}/get?default")
+if [[ "$READER_GSP_GET_STATUS" == "200" ]] && [[ "$READER_GSP_GET_POST" == "405" ]]; then
+  pass "reader role can read ${DATASET}/get (200) and cannot write to it (405)"
+else
+  fail "reader ${DATASET}/get checks failed (GET=${READER_GSP_GET_STATUS}, POST=${READER_GSP_GET_POST})"
+fi
+
+READER_SHACL_STATUS=$(printf '%s' "$SHACL_VALID_SHAPE" | curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -X POST -H "Content-Type: text/turtle" \
+  --data-binary @- \
+  "${BASE_URL}/${DATASET}/shacl?graph=default")
+if [[ "$READER_SHACL_STATUS" == "200" ]]; then
+  pass "reader role can run SHACL validation on ${DATASET}/shacl (200)"
+else
+  fail "reader SHACL validation returned HTTP ${READER_SHACL_STATUS} (expected 200)"
+fi
+
+READER_UPDATE_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -X POST "${BASE_URL}/${DATASET}/update" \
+  --data-urlencode "update=INSERT DATA { <http://example.org/test/forbidden> <http://example.org/p> \"nope\" . }")
+READER_GSP_WRITE_STATUS=$(printf '%s' "$GSP_DEFAULT_BODY" | curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -X POST -H "Content-Type: text/turtle" \
+  --data-binary @- \
+  "${BASE_URL}/${DATASET}/data?default")
+READER_GSP_DELETE_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  -X DELETE \
+  "${BASE_URL}/${DATASET}/data?default")
+READER_ADMIN_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
+  "${BASE_URL}/\$/status")
+if [[ "$READER_UPDATE_STATUS" == "403" ]] \
+  && [[ "$READER_GSP_WRITE_STATUS" == "403" ]] \
+  && [[ "$READER_GSP_DELETE_STATUS" == "403" ]] \
+  && [[ "$READER_ADMIN_STATUS" == "403" ]]; then
+  pass "reader role is denied (403) on update, GSP write/delete, and /\$/status"
+else
+  fail "reader RBAC denial failed (update=${READER_UPDATE_STATUS}, gsp_post=${READER_GSP_WRITE_STATUS}, gsp_del=${READER_GSP_DELETE_STATUS}, status=${READER_ADMIN_STATUS})"
+fi
+
+ADMIN_STATUS_CODE=$(curl -o /dev/null -s -w "%{http_code}" \
+  -u "${FUSEKI_ADMIN_USER}:${FUSEKI_ADMIN_PASS}" \
+  "${BASE_URL}/\$/status")
+if [[ "$ADMIN_STATUS_CODE" == "200" ]]; then
+  pass "admin role can access /\$/status (200)"
+else
+  fail "admin /\$/status returned HTTP ${ADMIN_STATUS_CODE} (expected 200)"
 fi
 
 # ── 12. Persistence across restart ────────────────────────────────────────────
