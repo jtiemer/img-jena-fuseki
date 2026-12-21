@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from ephemeral import ephemeral_label_args, sweep_stale_ephemeral_resources, teardown_ephemeral
 from perfectly_good_fuseki.common import DEFAULT_HOST, DEFAULT_IMAGE_NAME, find_repo_root, run_cmd
 from perfectly_good_fuseki.container import detect_runtime, find_free_port, image_exists
 from perfectly_good_fuseki.http_client import wait_for_healthy
@@ -87,8 +88,13 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
 
 
 @pytest.fixture(scope="session")
-def runtime() -> str:
-    return detect_runtime()
+def runtime() -> Iterator[str]:
+    rt = detect_runtime()
+    sweep_stale_ephemeral_resources(rt)
+    try:
+        yield rt
+    finally:
+        sweep_stale_ephemeral_resources(rt, include_pid=os.getpid())
 
 
 @pytest.fixture(scope="session")
@@ -116,7 +122,8 @@ def fuseki_instance(runtime: str, test_image: str) -> Iterator[FusekiInstance]:
     volume = f"pgfuseki-it-data-{suffix}"
     port = find_free_port(DEFAULT_HOST, 3030)
 
-    run_cmd([runtime, "volume", "create", volume], capture=True)
+    labels = ephemeral_label_args()
+    run_cmd([runtime, "volume", "create", *labels, volume], capture=True)
     try:
         run_cmd(
             [
@@ -125,6 +132,7 @@ def fuseki_instance(runtime: str, test_image: str) -> Iterator[FusekiInstance]:
                 "-d",
                 "--name",
                 container,
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -157,5 +165,4 @@ def fuseki_instance(runtime: str, test_image: str) -> Iterator[FusekiInstance]:
             image=test_image,
         )
     finally:
-        run_cmd([runtime, "rm", "-f", container], capture=True, check=False)
-        run_cmd([runtime, "volume", "rm", "-f", volume], capture=True, check=False)
+        teardown_ephemeral(runtime, container=container, volume=volume)

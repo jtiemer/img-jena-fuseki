@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from ephemeral import ephemeral_label_args, teardown_ephemeral
 from perfectly_good_fuseki.auth import format_shiro_user_entry
 from perfectly_good_fuseki.common import DEFAULT_HOST, find_repo_root, run_cmd
 from perfectly_good_fuseki.container import find_free_port
@@ -128,6 +129,7 @@ def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: st
             runtime,
             "run",
             "--rm",
+            *ephemeral_label_args(),
             "--read-only",
             "--entrypoint",
             "sh",
@@ -615,6 +617,7 @@ def test_persistence_across_restart_and_offline_tdb2_cli(seeded_fuseki: FusekiIn
                 rt,
                 "run",
                 "--rm",
+                *ephemeral_label_args(),
                 "--entrypoint",
                 "tdb2.tdbquery",
                 "-v",
@@ -633,6 +636,7 @@ def test_persistence_across_restart_and_offline_tdb2_cli(seeded_fuseki: FusekiIn
                 rt,
                 "run",
                 "--rm",
+                *ephemeral_label_args(),
                 "--entrypoint",
                 "tdb2.tdbquery",
                 "-v",
@@ -675,6 +679,7 @@ def test_tdb2_bulk_load_textindexer_and_compaction(seeded_fuseki: FusekiInstance
                 rt,
                 "run",
                 "--rm",
+                *ephemeral_label_args(),
                 "--read-only",
                 "--tmpfs",
                 "/tmp:mode=1777",
@@ -697,6 +702,7 @@ def test_tdb2_bulk_load_textindexer_and_compaction(seeded_fuseki: FusekiInstance
                 rt,
                 "run",
                 "--rm",
+                *ephemeral_label_args(),
                 "--read-only",
                 "--tmpfs",
                 "/tmp:mode=1777",
@@ -719,6 +725,7 @@ def test_tdb2_bulk_load_textindexer_and_compaction(seeded_fuseki: FusekiInstance
                 rt,
                 "run",
                 "--rm",
+                *ephemeral_label_args(),
                 "--read-only",
                 "--tmpfs",
                 "/tmp:mode=1777",
@@ -783,11 +790,13 @@ def test_fail_closed_on_shipped_default_credentials_full_and_partial(
     tmp_path: Path,
 ) -> None:
     # 1) Unmodified image defaults must fail closed
+    labels = ephemeral_label_args()
     res = run_cmd(
         [
             runtime,
             "run",
             "--rm",
+            *labels,
             "--read-only",
             "--tmpfs",
             "/fuseki/run:mode=1777",
@@ -828,6 +837,7 @@ def test_fail_closed_on_shipped_default_credentials_full_and_partial(
                 runtime,
                 "run",
                 "--rm",
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -863,6 +873,7 @@ def test_require_lucene_guard_blocks_missing_text_dataset(runtime: str, test_ima
             runtime,
             "run",
             "--rm",
+            *ephemeral_label_args(),
             "--read-only",
             "--tmpfs",
             "/fuseki/run:mode=1777",
@@ -909,8 +920,9 @@ def test_custom_config_override_and_console_json_logs(runtime: str, test_image: 
     cname = f"pgfuseki-it-override-{suffix}"
     vname = f"pgfuseki-it-override-data-{suffix}"
     port = find_free_port(DEFAULT_HOST, 3040)
+    labels = ephemeral_label_args()
 
-    run_cmd([runtime, "volume", "create", vname], capture=True)
+    run_cmd([runtime, "volume", "create", *labels, vname], capture=True)
     try:
         run_cmd(
             [
@@ -919,6 +931,7 @@ def test_custom_config_override_and_console_json_logs(runtime: str, test_image: 
                 "-d",
                 "--name",
                 cname,
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -958,8 +971,7 @@ def test_custom_config_override_and_console_json_logs(runtime: str, test_image: 
             for key in ("time", "level", "thread", "logger", "message", "exception"):
                 assert key in obj
     finally:
-        run_cmd([runtime, "rm", "-f", cname], capture=True, check=False)
-        run_cmd([runtime, "volume", "rm", "-f", vname], capture=True, check=False)
+        teardown_ephemeral(runtime, container=cname, volume=vname)
 
 
 @pytest.mark.capability("json_logging_exceptions")
@@ -972,7 +984,16 @@ def test_console_json_encodes_java_exception_stack_traces(runtime: str, test_ima
     jar_path = probe_dir / "fuseki-server.jar"
     with jar_path.open("wb") as fh:
         subprocess.run(
-            [runtime, "run", "--rm", "--entrypoint", "cat", test_image, "/fuseki/app/fuseki-server.jar"],
+            [
+                runtime,
+                "run",
+                "--rm",
+                *ephemeral_label_args(),
+                "--entrypoint",
+                "cat",
+                test_image,
+                "/fuseki/app/fuseki-server.jar",
+            ],
             stdout=fh,
             check=True,
         )
@@ -1006,6 +1027,7 @@ def test_console_json_encodes_java_exception_stack_traces(runtime: str, test_ima
             runtime,
             "run",
             "--rm",
+            *ephemeral_label_args(),
             "--read-only",
             "--tmpfs",
             "/tmp:mode=1777",
@@ -1042,7 +1064,9 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
     tmp_path: Path,
 ) -> None:
     """Verify DATASET_NAME shipped/template happy paths, ignored-override warning, and fail-closed rejection."""
-    # 1. Fail-closed rejection of unsafe / malformed DATASET_NAME values
+    # 1. Fail-closed rejection of unsafe / malformed DATASET_NAME values (batched in one read-only
+    #    container invocation to avoid unnecessary Podman/journald event bursts).
+    labels = ephemeral_label_args()
     invalid_names = (
         "../escape",
         "foo/bar",
@@ -1051,38 +1075,43 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
         "has space",
         "foo;bar",
         " ",
+        "foo\nbar",
     )
-    for bad_name in invalid_names:
-        res = run_cmd(
-            [
-                runtime,
-                "run",
-                "--rm",
-                "--read-only",
-                "--tmpfs",
-                "/fuseki/run:mode=1777",
-                "--tmpfs",
-                "/tmp:mode=1777",
-                "-e",
-                "ALLOW_DEFAULT_CREDENTIALS=true",
-                "-e",
-                f"DATASET_NAME={bad_name}",
-                test_image,
-            ],
-            capture=True,
-            check=False,
-        )
-        assert res.returncode != 0, f"expected fail-closed exit for invalid DATASET_NAME={bad_name!r}"
-        assert "Invalid DATASET_NAME" in (res.stderr + res.stdout), (
-            f"missing error message for invalid DATASET_NAME={bad_name!r}: {res.stderr + res.stdout}"
-        )
+    batch_res = run_cmd(
+        [
+            runtime,
+            "run",
+            "--rm",
+            *labels,
+            "--read-only",
+            "--tmpfs",
+            "/fuseki/run:mode=1777",
+            "--tmpfs",
+            "/tmp:mode=1777",
+            "--entrypoint",
+            "sh",
+            test_image,
+            "-c",
+            'for bad in "$@"; do '
+            '  out=$(ALLOW_DEFAULT_CREDENTIALS=true DATASET_NAME="$bad" /entrypoint.sh 2>&1) && { '
+            '    echo "UNEXPECTED_PASS:$bad" >&2; exit 1; '
+            "  }; "
+            '  case "$out" in *"Invalid DATASET_NAME"*) ;; *) echo "MISSING_ERROR:$bad:$out" >&2; exit 1 ;; esac; '
+            "done",
+            "--",
+            *invalid_names,
+        ],
+        capture=True,
+        check=False,
+    )
+    assert batch_res.returncode == 0, f"DATASET_NAME fail-closed check failed: {batch_res.stderr + batch_res.stdout}"
 
     # 2. Happy path 1: shipped config + DATASET_NAME=my_graph-1 on --read-only rootfs
     suffix = uuid.uuid4().hex[:8]
     cname1 = f"pgfuseki-it-ds1-{suffix}"
     vname1 = f"pgfuseki-it-ds1-data-{suffix}"
     port1 = find_free_port(DEFAULT_HOST, 3050)
-    run_cmd([runtime, "volume", "create", vname1], capture=True)
+    run_cmd([runtime, "volume", "create", *labels, vname1], capture=True)
     try:
         run_cmd(
             [
@@ -1091,6 +1120,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
                 "-d",
                 "--name",
                 cname1,
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -1181,8 +1211,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
         )
         assert dir_probe.returncode == 0, f"unexpected data directories: {dir_probe.stderr}"
     finally:
-        run_cmd([runtime, "rm", "-f", cname1], capture=True, check=False)
-        run_cmd([runtime, "volume", "rm", "-f", vname1], capture=True, check=False)
+        teardown_ephemeral(runtime, container=cname1, volume=vname1)
 
     # 3. Happy path 2: custom :ro mounted config.ttl with explicit ${DATASET_NAME} placeholder
     tpl_dir = tmp_path / "tpl-cfg"
@@ -1203,7 +1232,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
     cname2 = f"pgfuseki-it-ds2-{suffix}"
     vname2 = f"pgfuseki-it-ds2-data-{suffix}"
     port2 = find_free_port(DEFAULT_HOST, 3060)
-    run_cmd([runtime, "volume", "create", vname2], capture=True)
+    run_cmd([runtime, "volume", "create", *labels, vname2], capture=True)
     try:
         run_cmd(
             [
@@ -1212,6 +1241,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
                 "-d",
                 "--name",
                 cname2,
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -1239,8 +1269,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
         assert tpl_ok is not None and tpl_ok.status == 200
         assert tpl_old is not None and tpl_old.status == 404
     finally:
-        run_cmd([runtime, "rm", "-f", cname2], capture=True, check=False)
-        run_cmd([runtime, "volume", "rm", "-f", vname2], capture=True, check=False)
+        teardown_ephemeral(runtime, container=cname2, volume=vname2)
 
     # 4. Warning mode: custom mounted config.ttl with fixed name + DATASET_NAME override logs clear warning
     fixed_dir = tmp_path / "fixed-cfg"
@@ -1260,7 +1289,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
     cname3 = f"pgfuseki-it-ds3-{suffix}"
     vname3 = f"pgfuseki-it-ds3-data-{suffix}"
     port3 = find_free_port(DEFAULT_HOST, 3070)
-    run_cmd([runtime, "volume", "create", vname3], capture=True)
+    run_cmd([runtime, "volume", "create", *labels, vname3], capture=True)
     try:
         run_cmd(
             [
@@ -1269,6 +1298,7 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
                 "-d",
                 "--name",
                 cname3,
+                *labels,
                 "--read-only",
                 "--tmpfs",
                 "/fuseki/run:mode=1777",
@@ -1299,5 +1329,4 @@ def test_dataset_name_happy_paths_warning_and_fail_closed_validation(
         logs_res = run_cmd([runtime, "logs", cname3], capture=True)
         assert "WARNING: DATASET_NAME='ignored_name' ignored" in (logs_res.stdout + logs_res.stderr)
     finally:
-        run_cmd([runtime, "rm", "-f", cname3], capture=True, check=False)
-        run_cmd([runtime, "volume", "rm", "-f", vname3], capture=True, check=False)
+        teardown_ephemeral(runtime, container=cname3, volume=vname3)
