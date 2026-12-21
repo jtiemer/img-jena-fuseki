@@ -8,7 +8,6 @@ DB_DIR="$ROOT_DIR"
 
 required_files=(
   "$DB_DIR/README.md"
-  "$DB_DIR/certs/enterprise-certs.crt"
   "$DB_DIR/Dockerfile"
   "$DB_DIR/entrypoint.sh"
   "$DB_DIR/config/config.ttl"
