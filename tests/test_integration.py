@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import urllib.parse
@@ -66,10 +67,33 @@ def _sparql_update(
     return resp
 
 
-# ── Tier 1: OCI Image Contract ────────────────────────────────────────────────
+@pytest.fixture(scope="module")
+def seeded_fuseki(fuseki_instance: FusekiInstance) -> FusekiInstance:
+    """Seed baseline default-graph and named-graph triples so tests are order-independent."""
+    upd = _sparql_update(
+        fuseki_instance,
+        """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        INSERT DATA {
+          <http://example.org/test/item1> rdfs:label "fuseki integration test item" ;
+                                          skos:prefLabel "preferred ontology concept" ;
+                                          rdfs:comment "detailed description for text_long index" .
+          GRAPH <http://example.org/namedgraph> {
+            <http://example.org/test/item2> rdfs:label "named graph test item" .
+          }
+        }
+        """,
+    )
+    assert upd.status in {200, 204}
+    return fuseki_instance
+
+
+# ── Tier 1: OCI Image Contract & Read-Only Rootfs Enforcement ────────────────
 
 
 @pytest.mark.capability("oci_contract")
+@pytest.mark.capability("read_only_rootfs")
 def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: str) -> None:
     inspected = json.loads(run_cmd([runtime, "image", "inspect", test_image], capture=True).stdout)[0]
     cfg = inspected.get("Config") or {}
@@ -95,6 +119,9 @@ def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: st
             "set -eu; "
             'test "$(id -u)" = "10001"; '
             'test "$(id -g)" = "10001"; '
+            "! touch /fuseki/app/.ro-probe 2>/dev/null; "
+            "! touch /fuseki/config/.ro-probe 2>/dev/null; "
+            "! touch /etc/.ro-probe 2>/dev/null; "
             "/custom-jre/bin/java -version 2>&1; "
             "tdb2.tdbquery --version 2>&1; "
             'bad=$(find /fuseki -type f \\( -name "*.bat" -o -name "*.cmd" -o -name "*.exe" \\)); '
@@ -116,24 +143,9 @@ def test_health_ping_unauthenticated(fuseki_instance: FusekiInstance) -> None:
 
 @pytest.mark.capability("sparql_query_update")
 @pytest.mark.capability("graph_isolation")
-def test_sparql_update_and_graph_isolation(fuseki_instance: FusekiInstance) -> None:
-    upd = _sparql_update(
-        fuseki_instance,
-        """
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-        INSERT DATA {
-          <http://example.org/test/item1> rdfs:label "fuseki integration test item" ;
-                                          rdfs:comment "detailed description for text_long index" .
-          GRAPH <http://example.org/namedgraph> {
-            <http://example.org/test/item2> rdfs:label "named graph test item" .
-          }
-        }
-        """,
-    )
-    assert upd.status in {200, 204}
-
+def test_sparql_update_and_graph_isolation(seeded_fuseki: FusekiInstance) -> None:
     default_resp = _sparql_query(
-        fuseki_instance,
+        seeded_fuseki,
         "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?label WHERE { ?s rdfs:label ?label }",
     )
     assert default_resp.status == 200
@@ -142,7 +154,7 @@ def test_sparql_update_and_graph_isolation(fuseki_instance: FusekiInstance) -> N
     assert "named graph test item" not in default_labels
 
     named_resp = _sparql_query(
-        fuseki_instance,
+        seeded_fuseki,
         "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
         "SELECT ?label WHERE { GRAPH <http://example.org/namedgraph> { ?s rdfs:label ?label } }",
     )
@@ -152,9 +164,9 @@ def test_sparql_update_and_graph_isolation(fuseki_instance: FusekiInstance) -> N
 
 
 @pytest.mark.capability("lucene_fulltext")
-def test_lucene_fulltext_text_and_text_long(fuseki_instance: FusekiInstance) -> None:
+def test_lucene_fulltext_text_skos_text_long_and_negative(seeded_fuseki: FusekiInstance) -> None:
     resp_short = _sparql_query(
-        fuseki_instance,
+        seeded_fuseki,
         """
         PREFIX text: <http://jena.apache.org/text#>
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -164,8 +176,19 @@ def test_lucene_fulltext_text_and_text_long(fuseki_instance: FusekiInstance) -> 
     assert resp_short.status == 200
     assert any("integration" in b["label"]["value"] for b in resp_short.json()["results"]["bindings"])
 
+    resp_skos = _sparql_query(
+        seeded_fuseki,
+        """
+        PREFIX text: <http://jena.apache.org/text#>
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        SELECT ?s ?pref WHERE { (?s ?score ?pref) text:query (skos:prefLabel "ontology") . }
+        """,
+    )
+    assert resp_skos.status == 200
+    assert any("ontology" in b["pref"]["value"] for b in resp_skos.json()["results"]["bindings"])
+
     resp_long = _sparql_query(
-        fuseki_instance,
+        seeded_fuseki,
         """
         PREFIX text: <http://jena.apache.org/text#>
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -175,16 +198,27 @@ def test_lucene_fulltext_text_and_text_long(fuseki_instance: FusekiInstance) -> 
     assert resp_long.status == 200
     assert any("text_long" in b["comment"]["value"] for b in resp_long.json()["results"]["bindings"])
 
+    resp_miss = _sparql_query(
+        seeded_fuseki,
+        """
+        PREFIX text: <http://jena.apache.org/text#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?s WHERE { (?s ?score) text:query (rdfs:label "definitelynotindexedxyz") . }
+        """,
+    )
+    assert resp_miss.status == 200
+    assert resp_miss.json()["results"]["bindings"] == []
+
 
 @pytest.mark.capability("gsp_read_write")
-def test_gsp_default_and_named_graph(fuseki_instance: FusekiInstance) -> None:
+def test_gsp_default_named_and_delete(seeded_fuseki: FusekiInstance) -> None:
     default_body = (
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
         '<http://example.org/test/gsp-default> rdfs:label "gsp default item" .\n'
     )
     post_resp = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "POST",
         "/default/data?default",
         body=default_body,
@@ -194,8 +228,8 @@ def test_gsp_default_and_named_graph(fuseki_instance: FusekiInstance) -> None:
     assert post_resp is not None and 200 <= post_resp.status < 300
 
     get_resp = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "GET",
         "/default/data?default",
         headers={"Accept": "text/turtle"},
@@ -203,15 +237,16 @@ def test_gsp_default_and_named_graph(fuseki_instance: FusekiInstance) -> None:
     )
     assert get_resp is not None and get_resp.status == 200 and "gsp default item" in get_resp.body
 
+    named_graph = "/default/data?graph=http://example.org/gsp-namedgraph"
     named_body = (
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
         '<http://example.org/test/gsp-named> rdfs:label "gsp named item" .\n'
     )
     put_resp = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "PUT",
-        "/default/data?graph=http://example.org/gsp-namedgraph",
+        named_graph,
         body=named_body,
         headers={"Content-Type": "text/turtle"},
         auth=ADMIN_AUTH,
@@ -219,18 +254,31 @@ def test_gsp_default_and_named_graph(fuseki_instance: FusekiInstance) -> None:
     assert put_resp is not None and 200 <= put_resp.status < 300
 
     get_named = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "GET",
-        "/default/data?graph=http://example.org/gsp-namedgraph",
+        named_graph,
         headers={"Accept": "text/turtle"},
         auth=ADMIN_AUTH,
     )
     assert get_named is not None and get_named.status == 200 and "gsp named item" in get_named.body
 
+    del_named = http_request(seeded_fuseki.host, seeded_fuseki.port, "DELETE", named_graph, auth=ADMIN_AUTH)
+    assert del_named is not None and 200 <= del_named.status < 300
+
+    after_del = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "GET",
+        named_graph,
+        headers={"Accept": "text/turtle"},
+        auth=ADMIN_AUTH,
+    )
+    assert after_del is not None and (after_del.status == 404 or "gsp named item" not in after_del.body)
+
 
 @pytest.mark.capability("shacl_validation")
-def test_shacl_conforming_and_violating(fuseki_instance: FusekiInstance) -> None:
+def test_shacl_conforming_and_violating(seeded_fuseki: FusekiInstance) -> None:
     valid_shape = (
         "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
@@ -239,15 +287,16 @@ def test_shacl_conforming_and_violating(fuseki_instance: FusekiInstance) -> None
         "sh:property [ sh:path rdfs:label ; sh:minCount 1 ] .\n"
     )
     ok_resp = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "POST",
         "/default/shacl?graph=default",
         body=valid_shape,
         headers={"Content-Type": "text/turtle"},
         auth=ADMIN_AUTH,
     )
-    assert ok_resp is not None and ok_resp.status == 200 and "sh:conforms" in ok_resp.body and "true" in ok_resp.body
+    assert ok_resp is not None and ok_resp.status == 200
+    assert re.search(r"sh:conforms\s+true\b", ok_resp.body)
 
     invalid_shape = (
         "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
@@ -257,8 +306,8 @@ def test_shacl_conforming_and_violating(fuseki_instance: FusekiInstance) -> None
         "sh:property [ sh:path foaf:name ; sh:minCount 1 ] .\n"
     )
     bad_resp = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "POST",
         "/default/shacl?graph=default",
         body=invalid_shape,
@@ -266,21 +315,24 @@ def test_shacl_conforming_and_violating(fuseki_instance: FusekiInstance) -> None
         auth=ADMIN_AUTH,
     )
     assert bad_resp is not None and bad_resp.status == 200
-    assert "false" in bad_resp.body and "foaf:name" in bad_resp.body
+    assert re.search(r"sh:conforms\s+false\b", bad_resp.body)
+    assert "foaf:name" in bad_resp.body
 
 
 @pytest.mark.capability("shiro_rbac")
-def test_shiro_rbac_enforcement(fuseki_instance: FusekiInstance) -> None:
-    # Anonymous rejected with 401
-    assert _sparql_query(fuseki_instance, "SELECT * WHERE {} LIMIT 1", auth=None).status == 401
-    anon_srv = http_request(fuseki_instance.host, fuseki_instance.port, "GET", "/$/server")
+def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
+    # Anonymous and invalid credentials rejected with 401
+    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=None).status == 401
+    for bad_auth in (("admin", "wrong-pass"), ("reader", "wrong-pass"), ("ghost", "change-me")):
+        assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=bad_auth).status == 401
+    anon_srv = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", "/$/server")
     assert anon_srv is not None and anon_srv.status == 401
 
     # Reader allowed on query, /get (read-only GSP), and /shacl
-    assert _sparql_query(fuseki_instance, "SELECT * WHERE {} LIMIT 1", auth=READER_AUTH).status == 200
+    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=READER_AUTH).status == 200
     reader_get = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "GET",
         "/default/get?default",
         headers={"Accept": "text/turtle"},
@@ -288,19 +340,19 @@ def test_shiro_rbac_enforcement(fuseki_instance: FusekiInstance) -> None:
     )
     assert reader_get is not None and reader_get.status == 200
     reader_get_post = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "POST",
         "/default/get?default",
-        body='<http://example.org/x> <http://example.org/p> "no" .\n',
+        body='<http://example.org/forbid> <http://example.org/p> "no" .\n',
         headers={"Content-Type": "text/turtle"},
         auth=READER_AUTH,
     )
     assert reader_get_post is not None and reader_get_post.status == 405
 
     reader_shacl = http_request(
-        fuseki_instance.host,
-        fuseki_instance.port,
+        seeded_fuseki.host,
+        seeded_fuseki.port,
         "POST",
         "/default/shacl?graph=default",
         body="@prefix sh: <http://www.w3.org/ns/shacl#> . [] a sh:NodeShape .",
@@ -309,94 +361,129 @@ def test_shiro_rbac_enforcement(fuseki_instance: FusekiInstance) -> None:
     )
     assert reader_shacl is not None and reader_shacl.status == 200
 
-    # Reader denied (403) on update, GSP write/delete, and admin endpoints
+    # Reader denied (403) on update, GSP /data (all verbs), dataset root, and admin endpoints
     assert (
         _sparql_update(
-            fuseki_instance,
+            seeded_fuseki,
             'INSERT DATA { <http://example.org/forbid> <http://example.org/p> "no" . }',
             auth=READER_AUTH,
         ).status
         == 403
     )
-    for method in ("POST", "DELETE"):
+    for method in ("GET", "POST", "PUT", "DELETE"):
+        has_body = method in {"POST", "PUT"}
         resp = http_request(
-            fuseki_instance.host,
-            fuseki_instance.port,
+            seeded_fuseki.host,
+            seeded_fuseki.port,
             method,
             "/default/data?default",
-            body='<http://example.org/x> <http://example.org/p> "no" .\n' if method == "POST" else None,
-            headers={"Content-Type": "text/turtle"} if method == "POST" else None,
+            body='<http://example.org/forbid> <http://example.org/p> "no" .\n' if has_body else None,
+            headers={"Content-Type": "text/turtle"} if has_body else None,
             auth=READER_AUTH,
         )
         assert resp is not None and resp.status == 403
 
-    reader_srv = http_request(fuseki_instance.host, fuseki_instance.port, "GET", "/$/server", auth=READER_AUTH)
-    assert reader_srv is not None and reader_srv.status == 403
+    root_post = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/default",
+        body='INSERT DATA { <http://example.org/forbid> <http://example.org/p> "no" . }',
+        headers={"Content-Type": "application/sparql-update"},
+        auth=READER_AUTH,
+    )
+    assert root_post is not None and root_post.status == 403
+
+    for method, admin_path in (
+        ("GET", "/$/server"),
+        ("POST", "/$/backup/default"),
+        ("POST", "/$/compact/default"),
+    ):
+        resp = http_request(seeded_fuseki.host, seeded_fuseki.port, method, admin_path, auth=READER_AUTH)
+        assert resp is not None and resp.status == 403
+
+    # Verify NONE of reader's rejected write attempts mutated the dataset
+    verify_clean = _sparql_query(
+        seeded_fuseki,
+        "SELECT ?o WHERE { <http://example.org/forbid> ?p ?o }",
+        auth=ADMIN_AUTH,
+    )
+    assert verify_clean.status == 200
+    assert verify_clean.json()["results"]["bindings"] == []
 
     # Admin allowed on /$/server
-    admin_srv = http_request(fuseki_instance.host, fuseki_instance.port, "GET", "/$/server", auth=ADMIN_AUTH)
+    admin_srv = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", "/$/server", auth=ADMIN_AUTH)
     assert admin_srv is not None and admin_srv.status == 200
 
 
 @pytest.mark.capability("persistence_restart")
 @pytest.mark.capability("jena_cli_offline")
-def test_persistence_across_restart_and_offline_tdb2_cli(fuseki_instance: FusekiInstance) -> None:
-    rt = fuseki_instance.runtime
-    run_cmd([rt, "stop", fuseki_instance.container], capture=True)
-    run_cmd([rt, "start", fuseki_instance.container], capture=True)
-    assert wait_for_healthy(fuseki_instance.host, fuseki_instance.port, timeout=45.0) is not None
+def test_persistence_across_restart_and_offline_tdb2_cli(seeded_fuseki: FusekiInstance) -> None:
+    rt = seeded_fuseki.runtime
+    run_cmd([rt, "stop", seeded_fuseki.container], capture=True)
+    run_cmd([rt, "start", seeded_fuseki.container], capture=True)
+    assert wait_for_healthy(seeded_fuseki.host, seeded_fuseki.port, timeout=45.0) is not None
 
     persisted = _sparql_query(
-        fuseki_instance,
+        seeded_fuseki,
         "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
         "SELECT ?label WHERE { <http://example.org/test/item1> rdfs:label ?label }",
     )
     assert persisted.status == 200 and "fuseki integration test item" in persisted.body
 
-    # Stop server to release exclusive TDB2 JVM lock, then query volume offline via bundled Jena CLI
-    run_cmd([rt, "stop", fuseki_instance.container], capture=True)
-    cli_default = run_cmd(
-        [
-            rt,
-            "run",
-            "--rm",
-            "--entrypoint",
-            "tdb2.tdbquery",
-            "-v",
-            f"{fuseki_instance.volume}:/fuseki/data",
-            fuseki_instance.image,
-            "--loc=/fuseki/data/default",
-            "SELECT ?label WHERE { <http://example.org/test/item1> "
-            "<http://www.w3.org/2000/01/rdf-schema#label> ?label }",
-        ],
-        capture=True,
-    )
-    assert "fuseki integration test item" in cli_default.stdout
+    # Stop server to release exclusive TDB2 JVM lock, query volume offline, then restart for fixture hygiene
+    run_cmd([rt, "stop", seeded_fuseki.container], capture=True)
+    try:
+        cli_default = run_cmd(
+            [
+                rt,
+                "run",
+                "--rm",
+                "--entrypoint",
+                "tdb2.tdbquery",
+                "-v",
+                f"{seeded_fuseki.volume}:/fuseki/data",
+                seeded_fuseki.image,
+                "--loc=/fuseki/data/default",
+                "SELECT ?label WHERE { <http://example.org/test/item1> "
+                "<http://www.w3.org/2000/01/rdf-schema#label> ?label }",
+            ],
+            capture=True,
+        )
+        assert "fuseki integration test item" in cli_default.stdout
 
-    cli_named = run_cmd(
-        [
-            rt,
-            "run",
-            "--rm",
-            "--entrypoint",
-            "tdb2.tdbquery",
-            "-v",
-            f"{fuseki_instance.volume}:/fuseki/data",
-            fuseki_instance.image,
-            "--loc=/fuseki/data/default",
-            "SELECT ?label WHERE { GRAPH <http://example.org/namedgraph> "
-            "{ <http://example.org/test/item2> <http://www.w3.org/2000/01/rdf-schema#label> ?label } }",
-        ],
-        capture=True,
-    )
-    assert "named graph test item" in cli_named.stdout
+        cli_named = run_cmd(
+            [
+                rt,
+                "run",
+                "--rm",
+                "--entrypoint",
+                "tdb2.tdbquery",
+                "-v",
+                f"{seeded_fuseki.volume}:/fuseki/data",
+                seeded_fuseki.image,
+                "--loc=/fuseki/data/default",
+                "SELECT ?label WHERE { GRAPH <http://example.org/namedgraph> "
+                "{ <http://example.org/test/item2> <http://www.w3.org/2000/01/rdf-schema#label> ?label } }",
+            ],
+            capture=True,
+        )
+        assert "named graph test item" in cli_named.stdout
+    finally:
+        run_cmd([rt, "start", seeded_fuseki.container], capture=True)
+        assert wait_for_healthy(seeded_fuseki.host, seeded_fuseki.port, timeout=45.0) is not None
 
 
 # ── Standalone Security, Config Override & Structured Logging Probes ─────────
 
 
 @pytest.mark.capability("fail_closed_defaults")
-def test_fail_closed_on_shipped_default_credentials(runtime: str, test_image: str) -> None:
+def test_fail_closed_on_shipped_default_credentials_full_and_partial(
+    runtime: str,
+    test_image: str,
+    tmp_path: Path,
+) -> None:
+    # 1) Unmodified image defaults must fail closed
     res = run_cmd(
         [
             runtime,
@@ -414,6 +501,43 @@ def test_fail_closed_on_shipped_default_credentials(runtime: str, test_image: st
     )
     assert res.returncode != 0
     assert "Refusing to start with shipped default credentials" in (res.stderr + res.stdout)
+
+    # 2) Partial override: rotating admin while leaving shipped reader hash must STILL fail closed
+    cfg_dir = tmp_path / "partial-override"
+    cfg_dir.mkdir(mode=0o755)
+    shutil.copy(ROOT_DIR / "config" / "config.ttl", cfg_dir / "config.ttl")
+    shutil.copy(ROOT_DIR / "config" / "log4j2.xml", cfg_dir / "log4j2.xml")
+    shipped_shiro = (ROOT_DIR / "config" / "shiro.ini").read_text(encoding="utf-8")
+    partial_shiro = re.sub(
+        r"^admin\s*=.*$",
+        format_shiro_user_entry("admin", "rotated-strong-pass", roles="admin", iterations=1000),
+        shipped_shiro,
+        flags=re.MULTILINE,
+    )
+    (cfg_dir / "shiro.ini").write_text(partial_shiro, encoding="utf-8")
+    cfg_dir.chmod(0o755)
+    for f in cfg_dir.iterdir():
+        f.chmod(0o644)
+
+    partial_res = run_cmd(
+        [
+            runtime,
+            "run",
+            "--rm",
+            "--read-only",
+            "--tmpfs",
+            "/fuseki/run:mode=1777",
+            "--tmpfs",
+            "/tmp:mode=1777",
+            "-v",
+            f"{cfg_dir}:/fuseki/config:ro",
+            test_image,
+        ],
+        capture=True,
+        check=False,
+    )
+    assert partial_res.returncode != 0
+    assert "Refusing to start with shipped default credentials" in (partial_res.stderr + partial_res.stdout)
 
 
 @pytest.mark.capability("read_only_rootfs")

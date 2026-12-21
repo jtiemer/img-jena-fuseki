@@ -5,11 +5,13 @@ from __future__ import annotations
 import io
 import json
 import socket
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from perfectly_good_fuseki import auth, cli, common, container, version
+from perfectly_good_fuseki import auth, cli, common, container, http_client, version
 
 
 def test_shiro1_sha256_hash_roundtrip_and_shipped_defaults() -> None:
@@ -105,3 +107,84 @@ def test_cli_auth_hash_password_stdin(
     assert out.endswith('", admin')
     encoded = out.split("=", 1)[1].split(",", 1)[0].strip()
     assert auth.verify_shiro1_sha256_hash("my-pass", encoded)
+
+
+def test_shiro1_invalid_inputs_rejected() -> None:
+    with pytest.raises(ValueError, match="iterations"):
+        auth.shiro1_sha256_hash("pw", iterations=0)
+
+    for bad in (
+        "",
+        "plaintext",
+        "$shiro1$MD5$1$AAAA$BBBB",
+        "$shiro1$SHA-256$notanint$AAAA$BBBB",
+        "$shiro1$SHA-256$0$AAAA$BBBB",
+        "$shiro1$SHA-256$-5$AAAA$BBBB",
+        "$shiro1$SHA-256$1$!!!not-base64!!!$BBBB",
+        "$shiro1$SHA-256$1$AAAA",
+    ):
+        assert not auth.verify_shiro1_sha256_hash("pw", bad)
+
+
+def test_http_client_basic_auth_ping_wait_and_status() -> None:
+    expected_auth = http_client.basic_auth_header("admin", "s3cr3t")
+    ping_calls = {"count": 0}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/$/ping":
+                ping_calls["count"] += 1
+                if ping_calls["count"] == 1:
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                body = b"2026-04-20T12:00:00.000+00:00\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/$/server":
+                if self.headers.get("Authorization") != expected_auth:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                body = json.dumps({"version": "6.4.0", "datasets": []}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # First /$/ping returns 503; wait_for_healthy retries until 200.
+        stamp = http_client.wait_for_healthy("127.0.0.1", port, timeout=5.0, poll_interval=0.05)
+        assert stamp == "2026-04-20T12:00:00.000+00:00"
+        assert ping_calls["count"] == 2
+        assert http_client.ping_fuseki("127.0.0.1", port) == "2026-04-20T12:00:00.000+00:00"
+
+        # /$/server requires valid Basic Auth; missing/wrong credentials return None.
+        assert http_client.get_server_status("127.0.0.1", port) is None
+        assert http_client.get_server_status("127.0.0.1", port, auth=("admin", "wrong")) is None
+        status = http_client.get_server_status("127.0.0.1", port, auth=("admin", "s3cr3t"))
+        assert status == {"version": "6.4.0", "datasets": []}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # After server closes, transport errors return None rather than raising.
+    assert http_client.ping_fuseki("127.0.0.1", port, timeout=0.5) is None
+    assert http_client.get_server_status("127.0.0.1", port, auth=("admin", "s3cr3t"), timeout=0.5) is None

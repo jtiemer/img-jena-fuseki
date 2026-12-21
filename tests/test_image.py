@@ -105,3 +105,17 @@ def test_build_image_uses_dotenv_without_clobbering_caller_env(
     assert ref == "from-dotenv:test-override"
     assert "FUSEKI_VERSION=6.4.0" in recorded[0]
     assert "JENA_CLI_TOOLS_VERSION=6.4.0" in recorded[0]
+
+
+def test_fetch_text_rejects_non_https_urls() -> None:
+    with pytest.raises(ValueError, match="non-HTTPS"):
+        image._fetch_text("http://downloads.apache.org/jena/binaries/")
+
+
+def test_resolve_latest_fuseki_version_fails_closed_when_all_sources_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(image, "_fetch_text", lambda _url, timeout=15.0: None)
+    with pytest.raises(SystemExit) as excinfo:
+        image.resolve_latest_fuseki_version()
+    assert excinfo.value.code == 1

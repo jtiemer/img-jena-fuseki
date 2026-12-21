@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import os
 
 DEFAULT_SHIRO1_ITERATIONS = 500_000
@@ -43,8 +44,10 @@ def verify_shiro1_sha256_hash(password: str, encoded: str) -> bool:
         salt = base64.b64decode(parts[4].encode("ascii"), validate=True)
     except (ValueError, TypeError):
         return False
+    if iterations < 1:
+        return False
     candidate = shiro1_sha256_hash(password, iterations=iterations, salt=salt)
-    return candidate == stripped
+    return hmac.compare_digest(candidate, stripped)
 
 
 def format_shiro_user_entry(
