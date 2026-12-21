@@ -385,7 +385,7 @@ wheels = [
 
 [[package]]
 name = "perfectly-good-fuseki"
-version = "0.1.14"
+version = "0.1.15"
 source = { editable = "." }
 
 [package.dev-dependencies]
@@ -393,6 +393,7 @@ dev = [
     { name = "commitizen" },
     { name = "pre-commit" },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "ty" },
 ]
@@ -404,6 +405,7 @@ dev = [
     { name = "commitizen", specifier = ">=4.10.1" },
     { name = "pre-commit", specifier = ">=4.3.0" },
     { name = "pytest", specifier = ">=8.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "ty" },
 ]

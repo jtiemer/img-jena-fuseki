@@ -15,9 +15,8 @@ Guidelines for developing and contributing to this repository.
 | Directory | Contents |
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
-| `scripts/` | Legacy container lifecycle (`manage-container.sh`, retiring in `#90`) |
 | `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
-| `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`), `pytest` unit suite |
+| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_image.py`, `test_dev_cli.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
 
 ## Python Dev CLI (`uv run pgfuseki`)
 
@@ -71,12 +70,14 @@ Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_V
 
 ## Testing
 
-- **Smoke test** (`tests/smoke_test.sh`): validates file presence, `bash -n` syntax on all shell scripts, runs
-  `shellcheck` and `shfmt` when available, verifies Maven Central version resolution. Runs in <1 second.
-- **Integration test** (`tests/integration_test.sh`): spins up a Fuseki test container and exercises SPARQL
-  query/update, default-graph vs. named-graph isolation, Lucene fulltext search, Graph Store Protocol, SHACL validation
-  (conforming and violating), persistence across restart, Jena CLI `tdb2.tdbquery` offline read, and config volume mount
-  override with custom credentials.
+- **Offline unit & smoke tests** (`uv run pytest -v`): validates required files, config XML/TTL/INI/YAML/TOML
+  well-formedness, `entrypoint.sh` POSIX syntax (the sole remaining shell script in the repo), version parity, and
+  all `pgfuseki` CLI modules. Runs in <1 second with zero network calls.
+- **Container integration tests** (`uv run pytest -m integration -v`): verifies the OCI image contract (UID/GID
+  `10001:10001`, custom JRE, Jena CLI, no `.bat`/`.cmd` files), runtime/security guards (`--read-only`,
+  `REQUIRE_LUCENE`, fail-closed default credentials, salted `shiro.ini` override, Shiro RBAC), structured
+  `ConsoleJson` exception encoding, SPARQL query/update, graph isolation, Lucene `text`/`text_long`, GSP, SHACL,
+  restart persistence, and offline `tdb2.tdbquery`, printing a capability coverage summary (`tests/capabilities.yaml`).
 
 ## Pre-Commit Hooks
 
@@ -112,13 +113,13 @@ GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into 
    history.
 2. **Static Checks** (all triggers) — verifies PR version bumps against `origin/main`, syncs the locked `uv` dev
    environment (`pyproject.toml`/`uv.lock`), installs checksum-verified Hadolint/Trivy (`ci-tools.env`), and runs
-   `pre-commit run --all-files`, `ruff`, `ty`, `pytest`, `trivy config` (`CRITICAL`/`HIGH`), and `tests/smoke_test.sh`.
-3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once and exports
-   it as a short-lived workflow artifact.
+   `pre-commit run --all-files`, `ruff`, `ty`, offline `pytest`, and `trivy config` (`CRITICAL`/`HIGH`).
+3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once via
+   `uv run pgfuseki image build` and exports it as a short-lived workflow artifact.
 4. **Vulnerability Scan** (`push` to `main` and `workflow_dispatch` only) — scans the exported image artifact with
    checksummed Trivy (`CRITICAL`/`HIGH`, ignoring unfixed).
-5. **Integration Tests** (`push` to `main` and `workflow_dispatch` only) — loads the same exported image artifact and
-   runs `tests/integration_test.sh`.
+5. **Integration Tests** (`push` to `main` and `workflow_dispatch` only) — loads the exact exported image artifact and
+   runs `uv run pytest -m integration -v` with capability coverage reported to `$GITHUB_STEP_SUMMARY`.
 
 GitHub Release publishing is handled manually via `.github/workflows/release.yml` on `v*` tag pushes or
 `workflow_dispatch`: it verifies the tag matches `.cz.toml` and `pyproject.toml`, builds a source archive with

@@ -77,12 +77,11 @@ uv run pre-commit run --all-files
 
 Before opening a pull request into `main`, verify locally:
 
-1. Python checks & smoke tests:
+1. Python lint, typecheck, and offline smoke/unit tests:
    ```bash
    uv run ruff check src tests
    uv run ty check src
    uv run pytest -v
-   bash tests/smoke_test.sh
    ```
 2. Container image build:
    ```bash
@@ -90,7 +89,7 @@ Before opening a pull request into `main`, verify locally:
    ```
 3. Integration tests (requires Podman or Docker):
    ```bash
-   bash tests/integration_test.sh
+   uv run pytest -m integration -v
    ```
 
 Pull requests into `main` enforce **Secret Scan (gitleaks)** and **Static Checks** (including the PR version-bump

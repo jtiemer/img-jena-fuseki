@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "perfectly-good-fuseki"
-version = "0.1.14"
+version = "0.1.15"
 description = "Containerized Apache Jena/Fuseki service and operational tooling."
 readme = "README.md"
 license = "Apache-2.0"
@@ -25,6 +25,7 @@ dev = [
     "commitizen>=4.10.1",
     "pre-commit>=4.3.0",
     "pytest>=8.0",
+    "pyyaml>=6.0",
     "ruff>=0.8",
     "ty",
 ]
@@ -47,3 +48,8 @@ packages = ["src/perfectly_good_fuseki"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: end-to-end tests requiring a built pgfuseki container image and podman/docker",
+    "capability(name): map a test to a capability ID in tests/capabilities.yaml",
+]
