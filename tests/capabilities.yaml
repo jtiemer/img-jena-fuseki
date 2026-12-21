@@ -10,6 +10,7 @@ capabilities:
   shiro_rbac: "Apache Shiro 3-role RBAC enforcement across anonymous, ro_user, rw_user, and admin"
   fail_closed_defaults: "Fail-closed startup guard for shipped default credentials"
   config_override: "Runtime config volume mount override with custom salted shiro.ini"
+  dataset_name_override: "Configurable DATASET_NAME expansion (shipped config, explicit template, warning & fail-closed validation)"
   persistence_restart: "TDB2 persistence across container restarts"
   jena_cli_offline: "Bundled Apache Jena CLI tools (offline tdb2.tdbquery, tdb2.tdbloader, jena.textindexer, tdb2.tdbcompact + online /$/compact)"
   json_logging_exceptions: "Structured ConsoleJson single-line JSON logging including Java stack traces"

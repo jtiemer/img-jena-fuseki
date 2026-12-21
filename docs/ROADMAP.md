@@ -22,6 +22,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Optional corporate CA injection (Stage 1 OS, custom JRE `cacerts`, Stage 2 OS) | Done | — |
 | | Hardened non-root runtime (`UID/GID 10001:10001`, `--read-only`, `tmpfs`) | Done | — |
 | | Container-aware JVM memory defaults, `HEALTHCHECK`, OCI labels, digest pinning | Done | `#71` |
+| | Safe `DATASET_NAME` runtime expansion in `entrypoint.sh` (`--read-only` compatible) | Done | `#27` |
 | | `jlink`/`jdeps` flag modernization (`--compress=zip-6`, `--multi-release`, prune `java.desktop`) | Planned | `#72` |
 | **RDF & Search** | TDB2 persistence + Lucene fulltext (`text`, `text_long`) + SHACL + GSP (`/get`, `/data`) | Done | — |
 | | Bundled Apache Jena CLI tools (`tdb2.*`) + lock-safe dev CLI wrappers | Done | — |

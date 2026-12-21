@@ -121,6 +121,7 @@ ENV FUSEKI_ROOT=/fuseki \
     FUSEKI_CONFIG_DIR=/fuseki/config \
     FUSEKI_DATA=/fuseki/data \
     FUSEKI_RUN=/fuseki/run \
+    DATASET_NAME=default \
     JVM_ARGS="-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0" \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     JENA_HOME=/fuseki/app/jena-cli \

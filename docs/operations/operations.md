@@ -21,8 +21,11 @@ All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not 
 
 ## Data Persistence
 
-- TDB2 dataset: `/fuseki/data/default`.
-- Lucene index: `/fuseki/data/default-lucene`.
+- TDB2 dataset: `/fuseki/data/<DATASET_NAME>` (default: `/fuseki/data/default`).
+- Lucene index: `/fuseki/data/<DATASET_NAME>-lucene` (default: `/fuseki/data/default-lucene`).
+- Set `-e DATASET_NAME=mygraph` (strictly `^[A-Za-z0-9][A-Za-z0-9_-]*$`) to rename the default dataset endpoint
+  (`/mygraph/*`) and storage paths at boot without editing Turtle files; custom mounted `config.ttl` files may also
+  use explicit `${DATASET_NAME}` placeholders.
 - Default dev volume: `${CONTAINER_NAME}-dev-data` (created by `uv run pgfuseki dev create`).
 
 Inspect volume:

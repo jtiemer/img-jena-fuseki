@@ -7,6 +7,15 @@ set -eu
 : "${FUSEKI_HOME:=/fuseki/app}"
 : "${REQUIRE_LUCENE:=true}"
 : "${ALLOW_DEFAULT_CREDENTIALS:=false}"
+: "${DATASET_NAME:=default}"
+
+# Validate DATASET_NAME against a strict allowlist to prevent path traversal or Turtle injection.
+case "$DATASET_NAME" in
+  '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_-]*)
+    echo "ERROR: Invalid DATASET_NAME '$DATASET_NAME'. Must match ^[A-Za-z0-9][A-Za-z0-9_-]*\$." >&2
+    exit 1
+    ;;
+esac
 
 FUSEKI_CONFIG="$FUSEKI_CONFIG_DIR/config.ttl"
 FUSEKI_SHIRO="$FUSEKI_CONFIG_DIR/shiro.ini"
@@ -36,7 +45,28 @@ mkdir -p "$FUSEKI_DATA" "$FUSEKI_RUN"
 export FUSEKI_BASE="${FUSEKI_BASE:-$FUSEKI_RUN}"
 ln -sf "$FUSEKI_SHIRO" "$FUSEKI_BASE/shiro.ini"
 
-if [ "$REQUIRE_LUCENE" = "true" ] && ! grep -q "text:TextDataset" "$FUSEKI_CONFIG"; then
+EFFECTIVE_CONFIG="$FUSEKI_CONFIG"
+if [ -f "$FUSEKI_CONFIG" ]; then
+  # shellcheck disable=SC2016
+  if grep -Fq '${DATASET_NAME}' "$FUSEKI_CONFIG"; then
+    EFFECTIVE_CONFIG="$FUSEKI_RUN/config.ttl"
+    sed "s|\${DATASET_NAME}|$DATASET_NAME|g" "$FUSEKI_CONFIG" >"$EFFECTIVE_CONFIG"
+  elif [ "$DATASET_NAME" != "default" ]; then
+    if grep -Fq 'fuseki:name "default"' "$FUSEKI_CONFIG"; then
+      EFFECTIVE_CONFIG="$FUSEKI_RUN/config.ttl"
+      sed \
+        -e "s|fuseki:name \"default\"|fuseki:name \"$DATASET_NAME\"|g" \
+        -e "s|\"/fuseki/data/default\"|\"/fuseki/data/$DATASET_NAME\"|g" \
+        -e "s|\"/fuseki/data/default-lucene\"|\"/fuseki/data/${DATASET_NAME}-lucene\"|g" \
+        "$FUSEKI_CONFIG" >"$EFFECTIVE_CONFIG"
+    else
+      # shellcheck disable=SC2016
+      echo "WARNING: DATASET_NAME='$DATASET_NAME' ignored because $FUSEKI_CONFIG contains neither '\${DATASET_NAME}' nor 'fuseki:name \"default\"'." >&2
+    fi
+  fi
+fi
+
+if [ "$REQUIRE_LUCENE" = "true" ] && ! grep -q "text:TextDataset" "$EFFECTIVE_CONFIG"; then
   echo "ERROR: fulltext indexing is required by default. Mount a config with text:TextDataset or set REQUIRE_LUCENE=false." >&2
   exit 1
 fi
@@ -48,5 +78,5 @@ export JVM_ARGS="${JVM_ARGS:-"-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage
 # Keep runtime config paths explicit so mounted files can replace defaults.
 # No --localhost flag: Fuseki listens on all interfaces by default when using --config.
 exec "$FUSEKI_HOME/fuseki-server" \
-  --config="$FUSEKI_CONFIG" \
+  --config="$EFFECTIVE_CONFIG" \
   --port=3030
