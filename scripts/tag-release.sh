@@ -30,8 +30,8 @@ previous_version="${previous_tag#v}"
 if [[ -n "$previous_version" ]]; then
   highest=$(printf '%s\n%s\n' "$current_version" "$previous_version" | sort -V | tail -n1)
   if [[ "$current_version" == "$previous_version" ]]; then
-    echo "ERROR: version was not bumped (still ${current_version}); refusing to create a duplicate tag." >&2
-    exit 1
+    echo "Version unchanged (${current_version}); skipping release tag."
+    exit 0
   fi
   if [[ "$highest" != "$current_version" ]]; then
     echo "ERROR: version went backwards (${previous_version} -> ${current_version})." >&2

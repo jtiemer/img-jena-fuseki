@@ -10,17 +10,35 @@ Desktop.ini
 *.swp
 *.swo
 
-# Env file
+# Python / uv / build & test artifacts
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Env files & secrets (strict user-data separation)
 .env
-.env.build
+.env.*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.token
+
+# Local documents / PDFs
+*.[pP][dD][fF]
+*.[pP][dD][fF].*
 
 # Build / Local
 .local/
 target/
 build/
 dist/
-.env.run
 .manage-container-test.state
+.fuseki-config-*/
 
-# Certificates
-certs/zscaler.crt
+# Certificates (never commit local/corporate CA certs)
+certs/*.crt
+!certs/enterprise-certs.crt

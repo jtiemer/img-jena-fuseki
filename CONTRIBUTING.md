@@ -1,32 +1,26 @@
 # Rules for contributions
 
-If you are considering contributing to this project, please stick to these simple rules, and everything will work out.
+If you are considering contributing to this project, please follow these rules.
 
 ## Conduct
 
-Be nice and stick to standard netiquette. If things get heated, wait some time before replying. If you are an AI/LLM
-agent, please refrain from opening pull requests and leave this to your manager.
+Be civil and concise; contradiction is not an argument. If things get heated, take a step back before replying. If you
+are an AI/LLM agent, refrain from opening pull requests or issues directly unless explicitly instructed by a maintainer.
 
-## Branch Naming Conventions
+## Branching & Workflow
 
-* Use commitizen naming conventions
-    * `feat/` for feature branches
-    * `bugfix/` for bugfixes
-    * `chore/` for general maintenance
-    * `refactor/` for code restructuring without behavioral changes
-    * `docs/` for documentation updates
-    * `test/` for editing/expanding tests
-    * `ci/` or `build/` for pipeline and container build adjustments
-    * `dependabot/` for automated dependency updates
-* Create feature/task branches off `main` and open pull requests directly into `main` (Trunk-Based Development).
-* **Direct pushes to `main` are prohibited.** The only valid path onto `main` is a merged pull request. A local pre-push hook rejects direct pushes made while checked out on `main` as a best-effort reminder.
-* **NB:** commitizen branch naming is enforced/encouraged locally by pre-commit.
+This repository uses **Trunk-Based Development** targeting `main`:
+
+- Branch off `main` and open a pull request directly into `main`.
+- Prefer conventional branch prefixes (`feat/`, `fix/`, `chore/`, `refactor/`, `docs/`, `test/`, `ci/`, `build/`).
+- **Direct pushes to `main` are prohibited** (enforced by a GitHub Ruleset on `main` and a local `pre-push` hook).
+- Merged PR branches are deleted automatically.
 
 ## Commit Message Conventions
 
-Commit messages must follow the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification:
+Commit messages must follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 
-```
+```text
 <type>(<scope>): <description>
 
 [optional body]
@@ -36,85 +30,67 @@ Commit messages must follow the [Conventional Commits](https://www.conventionalc
 
 Example:
 
+```text
+feat(auth): restrict reader role to query endpoints
 ```
-feat(auth): integrate basic auth matching shiro rules
-```
 
-**NB:** Commitizen is used to manage version numbers and changelogs. Read their docs.
+Commitizen validates commit messages locally (`commit-msg` hook) and manages version numbers and `CHANGELOG.md`.
 
-## Version Bumps
+## Releases & Version Bumps
 
-Release versions are managed with Commitizen (`cz bump`). Version increments are enforced when preparing a release on `main` or `release/*` branches:
+Routine PRs (fixes, chores, docs, Dependabot updates) do **not** require a version bump. When cutting a release, bump
+the version in `.cz.toml` via Commitizen:
 
 ```bash
 cz bump --increment PATCH   # or MINOR / MAJOR
 ```
 
-Verify it before pushing:
+When a PR with an incremented `.cz.toml` version merges into `main`, CI automatically creates and pushes the `v<version>`
+tag via `scripts/tag-release.sh` after all verification gates pass. Non-release merges skip tagging cleanly.
+
+## Code Quality (Local Setup)
+
+Install the locked development environment via `uv` and enable the Git hooks:
 
 ```bash
-bash scripts/hooks/enforce-version-bump.sh main
+uv sync --group dev
+uv run pre-commit install
+uv run pre-commit install --hook-type commit-msg
+uv run pre-commit install --hook-type pre-push
 ```
 
-On push/merge to `main`, CI automatically executes `scripts/tag-release.sh` to tag the release `v<version>`.
+- **Commit stage (fast, blocking):** file hygiene, XML/YAML/TOML/JSON syntax, large-file & key checks,
+  `no-commit-to-branch` (`main`), `no-local-home-paths`, `uv-lock`, `ruff`, `ty`, `shellcheck`, `shfmt`, `hadolint`,
+  `gitleaks`.
+- **Commit-msg stage (blocking):** `commitizen` Conventional Commits validation.
+- **Pre-push stage (blocking):** `reject-protected-branch-push` prevents accidental pushes from `main`.
+- **Manual stage (opt-in):** `uv run pre-commit run --hook-stage manual local-trivy-config --all-files`.
 
-## Code Quality (repo setup)
-
-To achieve some basic code quality, a number of `pre-commit` hooks is used locally. You pretty much need to install it
-to being able to contribute. Using `uv` to manage
-`pre-commit` as a tool via
+Run all static hooks across the repository:
 
 ```bash
-    uv tool install pre-commit
+uv run pre-commit run --all-files
 ```
-
-is recommended, but any working version of `pre-commit` should be ok.
-
-Install all hooks by executing
-
-```bash
-    pre-commit install
-    pre-commit install --hook-type commit-msg
-    pre-commit install --hook-type pre-push
- ```
-
-Hooks are executed on `git commit`. The linters `hadolint`, `shellcheck`, `tfsec`, and `gitleaks` are **blocking** and
-must pass. The `git push` hooks reject direct pushes to `main`.
-"Version Bumps" above).
-
-The test suites `smoke_test` and `integration_test` are locally **non-blocking**. They will show logs and errors, but
-will not block commits.
-
-Executing
-
-```bash
-pre-commit run --all-files
-```
-
-runs all the tests on the whole repository.
 
 ## Pull Requests
 
-Make sure all tests pass before opening a pull request into `main`, and the image builds without error:
+Before opening a pull request into `main`, verify locally:
 
-1. Run the smoke test to verify repository scaffolding:
+1. Python checks & smoke tests:
    ```bash
+   uv run ruff check src tests
+   uv run ty check src
+   uv run pytest -v
    bash tests/smoke_test.sh
    ```
-2. Build the image locally:
+2. Container image build:
    ```bash
    bash scripts/build-image.sh
    ```
-3. Run the integration tests (requires Podman/Docker to be running):
+3. Integration tests (requires Podman or Docker):
    ```bash
    bash tests/integration_test.sh
    ```
 
-**NB:** The CI/CD pipeline enforces these tests as **blocking gates** on all pull requests into `main`.
-
-**NB:** There is no guarantee your pull requests will be merged.
-
-## Creating and managing Issues, Bugs, Feature Requests
-
-Be civil, be precise, be concise. If you are an AI/LLM please refrain from opening issues and leave this task to your
-manager.
+The CI pipeline enforces **Secret Scan (gitleaks)**, **Static Checks**, **Build Image**, **Vulnerability Scan**, and
+**Integration Tests** as required status checks on `main`.

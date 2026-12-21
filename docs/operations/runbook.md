@@ -30,7 +30,7 @@ bash scripts/manage-container.sh create dev
 curl -fsS http://localhost:3030/$/ping
 ```
 
-Expected: ISO 8601 timestamp.
+Expected: ISO 8601 timestamp. If nothing returns, do not assume it is merely stunned.
 
 ### 5. Query initial state
 
@@ -87,7 +87,7 @@ curl -fsS -u admin:change-me \
   --data-urlencode "query=PREFIX ex: <http://example.org/> SELECT ?name WHERE { ?s ex:name ?name }"
 ```
 
-Expected: `Test Item` still returned.
+Expected: `Test Item` still returned, none the worse for the interruption.
 
 ---
 
@@ -130,7 +130,7 @@ bash scripts/manage-container.sh start dev
 
 ## Cleanup
 
-Remove container and data volume:
+Remove the container and data volume cleanly so that it becomes an ex-container:
 
 ```bash
 bash scripts/manage-container.sh delete dev

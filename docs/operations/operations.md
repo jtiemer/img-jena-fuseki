@@ -4,7 +4,8 @@ Operating procedures for the containerized Fuseki service.
 
 ## Health Checks
 
-Unauthenticated GET to `/$/ping` returns HTTP 200 with an ISO 8601 timestamp. Suitable for liveness/readiness probes.
+Unauthenticated GET to `/$/ping` returns HTTP 200 with an ISO 8601 timestamp. Suitable for liveness/readiness probes,
+and for settling disputes about whether the container is merely resting.
 
 ```bash
 curl -fsS http://localhost:3030/$/ping
@@ -12,7 +13,7 @@ curl -fsS http://localhost:3030/$/ping
 
 ## Logging
 
-All output goes to `stdout` via log4j2. Default level: `INFO`.
+All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not necessarily indicate distress.
 
 - **Plain text** (default): human-readable `PatternLayout`.
 - **Structured JSON**: set `JVM_ARGS="-Dlog.appender=ConsoleJson -Xms512m -Xmx1g"` to switch to JSON output.

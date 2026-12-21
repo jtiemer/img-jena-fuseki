@@ -1,12 +1,19 @@
 # Apache Jena/Fuseki Database Service (container image)
 
+> *It wears a shirt and a tie. Clearly, it must be enterprise-grade.*
+
+Is this the best Fuseki image since sliced bread? No. Can it tie its own shoelaces? Also no. Does it look respectable
+with its shirt and tie? Strictly speaking, no, but to the casual observer it will totally pass as professional,
+enterprise-grade software.
+
 A container image packaging [Apache Jena/Fuseki](https://jena.apache.org/documentation/fuseki2/index.html) with
 embedded Lucene fulltext search, Apache Shiro authentication, Apache Jena CLI tools, and persistent TDB2 storage.
 Compatible with Docker and Podman. Preconfigured for immediate development use; production deployments override
 configuration via volume mounts.
 
 The image uses a custom minimal JRE built with `jlink`/`jdeps` on an `alpine:3.24` base, reducing the total image size
-to ~167 MB while retaining full Fuseki, Lucene, and Jena CLI tool functionality.
+to ~167 MB while retaining full Fuseki, Lucene, and Jena CLI tool functionality. Nothing essential has been removed;
+the process is merely quiet between requests.
 
 ## Default Configuration
 
@@ -20,7 +27,7 @@ The image ships with:
     * SPARQL 1.1 Update: `/default/update`
     * SHACL Validation: `/default/shacl`
     * Graph Store Protocol: `/default/data`
-    * Health Check: `/$/ping` (unauthenticated)
+    * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
     * Status: `/$/status`
 * Default users (`config/shiro.ini`, SHA-256 hashed passwords):
     * `admin` / `change-me` (unrestricted)
@@ -84,7 +91,7 @@ bash scripts/build-image.sh
 bash scripts/manage-container.sh create dev
 ```
 
-Verify:
+Verify it is awake:
 
 ```bash
 curl -fsS http://localhost:3030/$/ping

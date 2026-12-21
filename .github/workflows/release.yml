@@ -1,0 +1,104 @@
+name: Release
+
+# Note: tags pushed via the default GITHUB_TOKEN from ci.yml do not trigger
+# on.push.tags due to GitHub Actions loop prevention. Trigger manually via
+# workflow_dispatch (or push a v* tag directly / with a PAT) to publish.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.10)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-release:
+    name: Verify Metadata & Build Release Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Sync & Verify Python Checks
+        run: |
+          uv sync --locked --python 3.12 --group dev
+          uv run ruff check src tests
+          uv run ty check src
+          uv run pytest -v
+
+      - name: Verify Release Tag Matches Version Metadata
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          uv run python -c "
+          import os, tomllib
+          from pathlib import Path
+
+          tag = os.environ['TAG']
+          cz_ver = tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version']
+          py_ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+          expected = f'v{cz_ver}'
+          assert cz_ver == py_ver, f'.cz.toml ({cz_ver}) != pyproject.toml ({py_ver})'
+          assert tag == expected, f'release tag {tag!r} does not match expected {expected!r}'
+          print(f'Verified release tag {tag} == .cz.toml == pyproject.toml ({cz_ver})')
+          "
+
+      - name: Build Source Archive & Checksums
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p release-dist
+          git archive --format=tar.gz \
+            --prefix="perfectly-good-fuseki-${TAG}/" \
+            -o "release-dist/perfectly-good-fuseki-${TAG}-src.tar.gz" \
+            HEAD
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-artifacts
+          path: release-dist/*
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" release-artifacts/* \
+            --title "perfectly-good-fuseki $TAG" \
+            --generate-notes

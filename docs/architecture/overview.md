@@ -1,6 +1,7 @@
 # Architectural Overview
 
-Design, technology stack, and component integration of the containerized Apache Jena/Fuseki service.
+Design, technology stack, and component integration of the containerized Apache Jena/Fuseki service—a thoroughly
+respectable, fully accounted-for arrangement.
 
 ## Technology Stack
 
@@ -17,7 +18,7 @@ Design, technology stack, and component integration of the containerized Apache 
 
 1. Installs corporate CA certificates from `certs/`.
 2. Downloads and extracts Apache Jena Fuseki and Jena CLI tools.
-3. Prunes Windows scripts (`*.bat`, `*.cmd`) and unused binaries.
+3. Prunes Windows scripts (`*.bat`, `*.cmd`) and other superfluous plumage.
 4. Runs `jdeps` against all JARs to identify required JDK modules, then `jlink` to assemble a minimal custom JRE
    (`/custom-jre`) with `--strip-debug`, `--no-man-pages`, `--no-header-files`, `--compress=2`.
 
@@ -50,7 +51,7 @@ Exposed on port `3030`:
 | `/<dataset>/update` | Basic Auth | SPARQL 1.1 Update |
 | `/<dataset>/shacl` | Basic Auth | SHACL Validation |
 | `/<dataset>/data` | Basic Auth | Graph Store Protocol (read/write) |
-| `/$/ping` | None | Health check (returns ISO 8601 timestamp) |
+| `/$/ping` | None | Health check (returns ISO 8601 timestamp; confirms vital signs) |
 | `/$/status` | Basic Auth | Server status and metrics |
 
 ## Environment Variables
