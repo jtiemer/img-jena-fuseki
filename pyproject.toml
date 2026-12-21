@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "perfectly-good-fuseki"
-version = "0.1.11"
+version = "0.1.12"
 description = "Containerized Apache Jena/Fuseki service and operational tooling."
 readme = "README.md"
 license = "Apache-2.0"
@@ -16,6 +16,9 @@ dependencies = []
 Homepage = "https://github.com/jtiemer/perfectly-good-fuseki"
 Repository = "https://github.com/jtiemer/perfectly-good-fuseki"
 Issues = "https://github.com/jtiemer/perfectly-good-fuseki/issues"
+
+[project.scripts]
+pgfuseki = "perfectly_good_fuseki.cli:main"
 
 [dependency-groups]
 dev = [
