@@ -29,7 +29,7 @@ The image ships with:
     * Graph Store Protocol (read-only): `/default/get` (`admin`, `reader`)
     * Graph Store Protocol (read/write): `/default/data` (`admin` only)
     * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
-    * Status & Admin: `/$/status`, `/$/**` (`admin` only)
+    * Server Info & Admin: `/$/server`, `/$/**` (`admin` only)
 * Default users (`config/shiro.ini`, SHA-256 hashed passwords):
     * `admin` / `change-me` (unrestricted)
     * `reader` / `change-me` (read-only: query, GSP read, SHACL validation)

@@ -81,7 +81,7 @@ This generates a `.nq.gz` dump file inside the TDB2 directory.
 | Path | Access |
 |---|---|
 | `/$/ping` | Anonymous |
-| `/$/**` (including `/$/status`) | HTTP Basic Auth (`admin` role) |
+| `/$/**` (including `/$/server`, `/$/datasets`, `/$/stats`) | HTTP Basic Auth (`admin` role) |
 | `/*/query`, `/*/get`, `/*/shacl` | HTTP Basic Auth (`read` or `admin` role) |
 | `/*/update`, `/*/data`, `/**` | HTTP Basic Auth (`admin` role) |
 

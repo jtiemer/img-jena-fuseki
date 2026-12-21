@@ -53,7 +53,7 @@ Exposed on port `3030`:
 | `/<dataset>/get` | Basic Auth (`admin`, `reader`) | Graph Store Protocol (read-only) |
 | `/<dataset>/data` | Basic Auth (`admin`) | Graph Store Protocol (read/write) |
 | `/$/ping` | None | Health check (returns ISO 8601 timestamp; confirms vital signs) |
-| `/$/status` | Basic Auth (`admin`) | Server status and metrics (`/$/**` restricted to `admin`) |
+| `/$/server` | Basic Auth (`admin`) | Server status and dataset metadata (`/$/**` restricted to `admin`) |
 
 ## Environment Variables
 

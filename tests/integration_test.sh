@@ -283,11 +283,11 @@ ANON_QUERY_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
   -G "${BASE_URL}/${DATASET}/query" \
   --data-urlencode "query=SELECT * WHERE { } LIMIT 1")
 ANON_STATUS_CODE=$(curl -o /dev/null -s -w "%{http_code}" \
-  "${BASE_URL}/\$/status")
+  "${BASE_URL}/\$/server")
 if [[ "$ANON_QUERY_STATUS" == "401" ]] && [[ "$ANON_STATUS_CODE" == "401" ]]; then
-  pass "unauthenticated requests to query and /\$/status are rejected with 401"
+  pass "unauthenticated requests to query and /\$/server are rejected with 401"
 else
-  fail "unauthenticated requests returned unexpected statuses (query=${ANON_QUERY_STATUS}, status=${ANON_STATUS_CODE})"
+  fail "unauthenticated requests returned unexpected statuses (query=${ANON_QUERY_STATUS}, server=${ANON_STATUS_CODE})"
 fi
 
 READER_QUERY_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
@@ -341,23 +341,23 @@ READER_GSP_DELETE_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
   "${BASE_URL}/${DATASET}/data?default")
 READER_ADMIN_STATUS=$(curl -o /dev/null -s -w "%{http_code}" \
   -u "${FUSEKI_READER_USER}:${FUSEKI_READER_PASS}" \
-  "${BASE_URL}/\$/status")
+  "${BASE_URL}/\$/server")
 if [[ "$READER_UPDATE_STATUS" == "403" ]] \
   && [[ "$READER_GSP_WRITE_STATUS" == "403" ]] \
   && [[ "$READER_GSP_DELETE_STATUS" == "403" ]] \
   && [[ "$READER_ADMIN_STATUS" == "403" ]]; then
-  pass "reader role is denied (403) on update, GSP write/delete, and /\$/status"
+  pass "reader role is denied (403) on update, GSP write/delete, and /\$/server"
 else
-  fail "reader RBAC denial failed (update=${READER_UPDATE_STATUS}, gsp_post=${READER_GSP_WRITE_STATUS}, gsp_del=${READER_GSP_DELETE_STATUS}, status=${READER_ADMIN_STATUS})"
+  fail "reader RBAC denial failed (update=${READER_UPDATE_STATUS}, gsp_post=${READER_GSP_WRITE_STATUS}, gsp_del=${READER_GSP_DELETE_STATUS}, server=${READER_ADMIN_STATUS})"
 fi
 
 ADMIN_STATUS_CODE=$(curl -o /dev/null -s -w "%{http_code}" \
   -u "${FUSEKI_ADMIN_USER}:${FUSEKI_ADMIN_PASS}" \
-  "${BASE_URL}/\$/status")
+  "${BASE_URL}/\$/server")
 if [[ "$ADMIN_STATUS_CODE" == "200" ]]; then
-  pass "admin role can access /\$/status (200)"
+  pass "admin role can access /\$/server (200)"
 else
-  fail "admin /\$/status returned HTTP ${ADMIN_STATUS_CODE} (expected 200)"
+  fail "admin /\$/server returned HTTP ${ADMIN_STATUS_CODE} (expected 200)"
 fi
 
 # ── 12. Persistence across restart ────────────────────────────────────────────
