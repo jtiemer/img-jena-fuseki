@@ -162,6 +162,7 @@ def build_image(
         if env.get("JENA_CLI_SHA512")
         else (pinned.jena_cli_sha512 if pinned is not None and eff_jena_ver == pinned.version else "")
     )
+    eff_oci_version = env.get("IMAGE_VERSION") or eff_tag
     eff_revision = env.get("IMAGE_REVISION") or full_commit_sha(root)
     eff_created = (
         env.get("IMAGE_CREATED") or commit_timestamp_utc(root) or datetime.now(UTC).isoformat(timespec="seconds")
@@ -186,7 +187,7 @@ def build_image(
         "--build-arg",
         f"JENA_CLI_SHA512={eff_cli_sha}",
         "--build-arg",
-        f"IMAGE_VERSION={eff_tag}",
+        f"IMAGE_VERSION={eff_oci_version}",
         "--build-arg",
         f"IMAGE_REVISION={eff_revision}",
         "--build-arg",

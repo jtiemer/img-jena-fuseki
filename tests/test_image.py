@@ -284,3 +284,10 @@ def test_build_image_passes_oci_metadata_build_args_and_fork_source(
     assert any(arg.startswith("IMAGE_REVISION=") for arg in cmd)
     assert any(arg.startswith("IMAGE_CREATED=") and len(arg) > len("IMAGE_CREATED=") for arg in cmd)
     assert "IMAGE_SOURCE=https://github.com/acme-corp/custom-fuseki" in cmd
+
+    # Explicit IMAGE_VERSION decouples the OCI version label from an arch-scoped local tag.
+    recorded.clear()
+    monkeypatch.setenv("IMAGE_VERSION", "0.2.0")
+    image.build_image(repo_root=tmp_path, tag="0.2.0-arm64", runtime="docker")
+    assert "IMAGE_VERSION=0.2.0" in recorded[0]
+    assert "pgfuseki:0.2.0-arm64" in recorded[0]
