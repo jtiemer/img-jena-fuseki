@@ -295,8 +295,16 @@ jobs:
           docker push "${IMAGE_REF}:${VERSION}-amd64"
           docker push "${IMAGE_REF}:${VERSION}-arm64"
 
-          AMD64_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}:${VERSION}-amd64")"
-          ARM64_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}:${VERSION}-arm64")"
+          AMD64_SHA="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE_REF}:${VERSION}-amd64")"
+          ARM64_SHA="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE_REF}:${VERSION}-arm64")"
+          for sha in "${AMD64_SHA}" "${ARM64_SHA}"; do
+            case "${sha}" in
+              sha256:[0-9a-f]*) ;;
+              *) echo "Failed to resolve registry digest: ${sha}" >&2; exit 1 ;;
+            esac
+          done
+          AMD64_DIGEST="${IMAGE_REF}@${AMD64_SHA}"
+          ARM64_DIGEST="${IMAGE_REF}@${ARM64_SHA}"
           echo "Verified amd64 digest: ${AMD64_DIGEST}"
           echo "Verified arm64 digest: ${ARM64_DIGEST}"
 
