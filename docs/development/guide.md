@@ -20,21 +20,26 @@ Guidelines for developing and contributing to this repository.
 | `docs/` | Architecture overview, development guide, operations guide, runbook, roadmap |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
-## Python Dev CLI (`uv run pgfuseki`)
+## Python Dev CLI (`pgfuseki` / `pgf`)
 
-Development commands are consolidated in a repo-local Python CLI invoked via `uv run pgfuseki` (using
-`[dependency-groups] dev`; not intended for production installation):
+Development commands are consolidated in a repo-local Python CLI installed into `.venv/bin/` via `uv sync --group dev`
+(not intended for production installation). Activate `.venv` once per shell (`source .venv/bin/activate`) to invoke
+`pgfuseki` or its short alias `pgf` directly, or prefix commands with `uv run`. `pgf help` checks `$PATH` for external
+`pgf` collisions and warns if another binary is present.
 
 ```bash
-uv run pgfuseki version --json
-uv run pgfuseki ping --port 3030 --wait 30
-uv run pgfuseki auth hash-password --user admin --roles admin
-uv run pgfuseki jena check
-uv run pgfuseki jena bump latest
-uv run pgfuseki image build
-uv run pgfuseki dev create
-uv run pgfuseki dev status --json
-uv run pgfuseki data compact
+source .venv/bin/activate
+pgf help
+pgf version                # exact image tag, commit timestamp, and commits ahead of last release
+pgf version --json
+pgf ping --port 3030 --wait 30
+pgf auth hash-password --user admin --roles admin
+pgf jena check
+pgf jena bump latest
+pgf image build
+pgf dev create
+pgf dev status --json
+pgf data compact
 ```
 
 ## Build & Prune Image

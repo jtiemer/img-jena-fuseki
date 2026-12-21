@@ -16,6 +16,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
     `/$/ping` health gate, state-preserving upgrade, and `--json` output (#89).
   - `pgfuseki data query|load|compact` lock-safe offline TDB2 wrappers (#89).
   - `pgfuseki auth hash-password`, `pgfuseki ping`, and `pgfuseki version [--json]` (#87).
+  - Short `.venv` CLI alias `pgf` with `$PATH` collision detection, structured `help [command]` and per-group help,
+    and Variant A `pgf version` output reporting exact image-tag parity, ISO commit timestamp, and explicit
+    `N commit(s) ahead of <release-tag>` distance (#109).
   - `pgfuseki jena check [--json]` and `pgfuseki jena bump [latest|<x.y.z>]` for pinned Apache Jena/Fuseki
     version management, OSV.dev security advisory checks, and non-blocking 24h cached TTY update notices (#103).
 - Pinned `FUSEKI_VERSION` and official Apache SHA-512 checksums in `fuseki-versions.env` (mirrored as `Dockerfile`

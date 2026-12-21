@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import getpass
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -231,10 +232,97 @@ def _cmd_jena_refresh_cache(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
+def detect_pgf_alias_collision(
+    *,
+    path_env: str | None = None,
+    venv_bin: Path | None = None,
+) -> Path | None:
+    """Return the first external `pgf` executable on PATH outside this venv, or `None`."""
+    raw_path = os.environ.get("PATH", "") if path_env is None else path_env
+    own_bin = (Path(sys.executable).resolve().parent if venv_bin is None else venv_bin).resolve()
+    for raw_dir in raw_path.split(os.pathsep):
+        if not raw_dir:
+            continue
+        candidate_dir = Path(raw_dir)
+        with contextlib.suppress(OSError):
+            if candidate_dir.resolve() == own_bin:
+                continue
+        candidate = candidate_dir / "pgf"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def format_overview_help(*, collision: Path | None = None) -> str:
+    """Format the top-level overview shown for bare `pgfuseki`/`pgf` and `pgf help`."""
+    if collision is not None:
+        alias_line = (
+            f"Alias: pgf (note: external 'pgf' found at {collision}; "
+            "use 'pgfuseki' or activate .venv to avoid shadowing)"
+        )
+    else:
+        alias_line = (
+            "Alias: pgf (installed in .venv/bin alongside pgfuseki via `uv sync --group dev`; "
+            "run `source .venv/bin/activate` to invoke directly without `uv run`)"
+        )
+
+    return "\n".join(
+        [
+            "pgfuseki — Repository-local development CLI for perfectly-good-fuseki",
+            alias_line,
+            "",
+            "Usage:",
+            "  pgfuseki [--runtime {auto,podman,docker}] <command> [options]",
+            "  pgf      [--runtime {auto,podman,docker}] <command> [options]",
+            "",
+            "Commands:",
+            "  version   Show version, exact image tag parity, and git release distance",
+            "  ping      Probe the Fuseki /$/ping health endpoint",
+            "  auth      Generate salted Shiro1 SHA-256 password hashes",
+            "  jena      Check upstream Apache Jena/Fuseki releases & OSV advisories, or bump pin",
+            "  image     Build, prune, or resolve container images",
+            "  dev       Manage the persistent local development Fuseki container",
+            "  data      Run lock-safe offline Apache Jena TDB2 CLI tools (query, load, compact)",
+            "  help      Show this overview or detailed help for a command (`pgf help <command>`)",
+            "",
+            "Quick start:",
+            "  source .venv/bin/activate   # enables `pgf` and `pgfuseki` in this shell",
+            "  pgf version                 # check commit & release provenance",
+            "  pgf jena check              # check pinned Fuseki version & OSV advisories",
+            "  pgf image build             # build deterministic local container image",
+            "  pgf dev create              # start local persistent dev container",
+            "",
+            "Run `pgf help <command>` or `pgf <command> --help` for detailed subcommand options.",
+        ]
+    )
+
+
+def _make_group_help_handler(group_parser: argparse.ArgumentParser):
+    def _handler(_args: argparse.Namespace) -> int:
+        group_parser.print_help()
+        return 0
+
+    return _handler
+
+
+def _cmd_help(args: argparse.Namespace, command_parsers: dict[str, argparse.ArgumentParser]) -> int:
+    topic = getattr(args, "topic", None)
+    if not topic:
+        print(format_overview_help(collision=detect_pgf_alias_collision()))
+        return 0
+    subparser = command_parsers.get(topic)
+    if subparser is None:
+        available = ", ".join(sorted(command_parsers))
+        print(f"error: unknown help topic {topic!r} (available: {available})", file=sys.stderr)
+        return 2
+    subparser.print_help()
+    return 0
+
+
+def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
     parser = argparse.ArgumentParser(
         prog="pgfuseki",
-        description="Repository-local development CLI for the perfectly-good-fuseki container image.",
+        description="Repository-local development CLI for the perfectly-good-fuseki container image (alias: pgf).",
     )
     parser.add_argument(
         "--runtime",
@@ -244,11 +332,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command")
+    command_parsers: dict[str, argparse.ArgumentParser] = {}
 
     # version
-    p_ver = subparsers.add_parser("version", help="Show version and git commit provenance.")
+    p_ver = subparsers.add_parser("version", help="Show version, image tag parity, and git release provenance.")
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_ver.set_defaults(handler=_cmd_version)
+    command_parsers["version"] = p_ver
 
     # ping
     p_ping = subparsers.add_parser("ping", help="Probe Fuseki /$/ping health endpoint.")
@@ -262,10 +352,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ping.add_argument("--wait", type=float, default=None, help="Wait up to N seconds for healthy response.")
     p_ping.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_ping.set_defaults(handler=_cmd_ping)
+    command_parsers["ping"] = p_ping
 
     # auth
     p_auth = subparsers.add_parser("auth", help="Shiro authentication helpers.")
+    p_auth.set_defaults(handler=_make_group_help_handler(p_auth))
     auth_sub = p_auth.add_subparsers(dest="auth_command")
+    command_parsers["auth"] = p_auth
 
     p_hash = auth_sub.add_parser(
         "hash-password",
@@ -284,7 +377,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # image
     p_image = subparsers.add_parser("image", help="Build and prune local container images.")
+    p_image.set_defaults(handler=_make_group_help_handler(p_image))
     image_sub = p_image.add_subparsers(dest="image_command")
+    command_parsers["image"] = p_image
 
     p_build = image_sub.add_parser("build", help="Build the container image from Dockerfile.")
     p_build.add_argument(
@@ -316,7 +411,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # dev
     p_dev = subparsers.add_parser("dev", help="Manage the local development Fuseki container.")
+    p_dev.set_defaults(handler=_make_group_help_handler(p_dev))
     dev_sub = p_dev.add_subparsers(dest="dev_command")
+    command_parsers["dev"] = p_dev
 
     p_dcreate = dev_sub.add_parser("create", help="Create and start the persistent dev container.")
     p_dcreate.add_argument("tag", nargs="?", default=None, help="Optional image tag override.")
@@ -365,7 +462,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # data (lock-safe offline TDB2 CLI wrappers)
     p_data = subparsers.add_parser("data", help="Lock-safe offline Apache Jena TDB2 CLI wrappers for dev volume.")
+    p_data.set_defaults(handler=_make_group_help_handler(p_data))
     data_sub = p_data.add_subparsers(dest="data_command")
+    command_parsers["data"] = p_data
 
     p_dquery = data_sub.add_parser("query", help="Run offline tdb2.tdbquery against the dev TDB2 volume.")
     p_dquery.add_argument("sparql", help="SPARQL query string.")
@@ -389,7 +488,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # jena (pinned FUSEKI_VERSION check & bump)
     p_jena = subparsers.add_parser("jena", help="Check and bump pinned Apache Jena / Fuseki version and checksums.")
+    p_jena.set_defaults(handler=_make_group_help_handler(p_jena))
     jena_sub = p_jena.add_subparsers(dest="jena_command")
+    command_parsers["jena"] = p_jena
 
     p_jcheck = jena_sub.add_parser("check", help="Compare pinned FUSEKI_VERSION against upstream and OSV advisories.")
     p_jcheck.add_argument("--json", action="store_true", help="Emit JSON output.")
@@ -409,19 +510,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_jrefresh.add_argument("--timeout", type=float, default=5.0)
     p_jrefresh.set_defaults(handler=_cmd_jena_refresh_cache)
 
-    return parser
+    # help
+    p_help = subparsers.add_parser("help", help="Show CLI overview or detailed help for a command.")
+    p_help.add_argument("topic", nargs="?", default=None, help="Optional command name to inspect.")
+    p_help.set_defaults(handler=lambda a: _cmd_help(a, command_parsers))
+
+    return parser, command_parsers
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
+    parser, _command_parsers = build_parser()
     args = parser.parse_args(argv)
     set_runtime_override(args.runtime)
     handler = getattr(args, "handler", None)
     if handler is None:
-        parser.print_help()
+        print(format_overview_help(collision=detect_pgf_alias_collision()))
         return 0
     rc = int(handler(args))
-    if args.command != "jena" and not getattr(args, "json", False):
+    if args.command not in {"jena", "help"} and not getattr(args, "json", False):
         with contextlib.suppress(SystemExit):
             maybe_notify_update(find_repo_root())
     return rc

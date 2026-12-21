@@ -1,4 +1,4 @@
-"""Version and git commit provenance helpers for `pgfuseki version`."""
+"""Version, git release-distance provenance, and image-tag parity helpers."""
 
 from __future__ import annotations
 
@@ -9,29 +9,38 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perfectly_good_fuseki import __version__
+from perfectly_good_fuseki.common import DEFAULT_IMAGE_NAME
 
-_GIT_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<commit>[0-9a-fA-F]+)(?P<dirty>-dirty)?$")
+_GIT_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<commit>[0-9a-fA-F]+)$")
 
 
 @dataclass(frozen=True)
 class VersionInfo:
-    """Resolved project version and git provenance."""
+    """Resolved project version, image tag parity, and git release provenance."""
 
     version: str
+    image_tag: str
+    image_ref: str
+    is_release: bool = False
     commit: str | None = None
-    commits_since_tag: int | None = None
+    commit_timestamp: str | None = None
     dirty: bool = False
-    date: str | None = None
-    base_tag: str | None = None
+    release_tag: str | None = None
+    release_commit: str | None = None
+    commits_since_release: int | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
             "version": self.version,
+            "image_tag": self.image_tag,
+            "image_ref": self.image_ref,
+            "is_release": self.is_release,
             "commit": self.commit,
-            "commits_since_tag": self.commits_since_tag,
+            "commit_timestamp": self.commit_timestamp,
             "dirty": self.dirty,
-            "date": self.date,
-            "base_tag": self.base_tag,
+            "release_tag": self.release_tag,
+            "release_commit": self.release_commit,
+            "commits_since_release": self.commits_since_release,
         }
 
 
@@ -53,11 +62,11 @@ def read_project_version(repo_root: Path | None = None) -> str:
     return __version__
 
 
-def _run_git(args: list[str], cwd: Path) -> str | None:
+def _run_git_proc(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
-        res = subprocess.run(
+        return subprocess.run(
             ["git", *args],
-            cwd=str(cwd),
+            cwd=str(repo_root),
             text=True,
             capture_output=True,
             check=False,
@@ -65,55 +74,123 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if res.returncode != 0:
+
+
+def _run_git(args: list[str], cwd: Path) -> str | None:
+    res = _run_git_proc(cwd, *args)
+    if res is None or res.returncode != 0:
         return None
     return (res.stdout or "").strip()
 
 
-def get_version_info(repo_root: Path | None = None) -> VersionInfo:
-    """Resolve current version alongside git commit/tag provenance."""
+def short_commit_sha(repo_root: Path) -> str:
+    """Return the short commit hash for `HEAD`, or `'unknown'` outside a git repo."""
+    sha = _run_git(["rev-parse", "--short=7", "HEAD"], repo_root)
+    return sha if sha else "unknown"
+
+
+def is_clean_worktree(repo_root: Path) -> bool:
+    """Return True when tracked files and image-build inputs have no uncommitted changes."""
+    tracked = _run_git_proc(repo_root, "status", "--porcelain", "--untracked-files=no")
+    if tracked is None or tracked.returncode != 0 or tracked.stdout.strip():
+        return False
+    build_inputs = _run_git_proc(
+        repo_root,
+        "status",
+        "--porcelain",
+        "--",
+        "Dockerfile",
+        "entrypoint.sh",
+        "config",
+        "certs",
+    )
+    return build_inputs is not None and build_inputs.returncode == 0 and not build_inputs.stdout.strip()
+
+
+def has_exact_release_tag(repo_root: Path, version: str) -> bool:
+    """Return True iff the working tree is clean and `HEAD` carries an exact `v<version>` release tag."""
+    if not is_clean_worktree(repo_root):
+        return False
+    tags_res = _run_git_proc(repo_root, "tag", "--points-at", "HEAD")
+    if tags_res is None or tags_res.returncode != 0:
+        return False
+    tags = {line.strip() for line in tags_res.stdout.splitlines() if line.strip()}
+    return f"v{version}" in tags or version in tags
+
+
+def get_version_info(repo_root: Path | None = None, *, image_name: str = DEFAULT_IMAGE_NAME) -> VersionInfo:
+    """Resolve current version, exact image tag parity, and git release provenance."""
     version = read_project_version(repo_root)
     if repo_root is None or not (repo_root / ".git").exists():
-        return VersionInfo(version=version)
+        return VersionInfo(
+            version=version,
+            image_tag=version,
+            image_ref=f"{image_name}:{version}",
+            is_release=False,
+        )
 
-    date = _run_git(["show", "-s", "--format=%cs", "HEAD"], repo_root) or None
-    described = _run_git(["describe", "--tags", "--long", "--dirty", "--abbrev=7"], repo_root)
+    commit = short_commit_sha(repo_root)
+    commit_out = None if commit == "unknown" else commit
+    commit_timestamp = _run_git(["show", "-s", "--format=%cI", "HEAD"], repo_root) or None
+    clean = is_clean_worktree(repo_root)
+    dirty = not clean
+    is_release = has_exact_release_tag(repo_root, version)
+
+    if is_release:
+        image_tag = version
+    else:
+        dirty_suffix = "-dirty" if dirty else ""
+        image_tag = f"{version}-{commit}{dirty_suffix}"
+
+    described = _run_git(["describe", "--tags", "--long", "--abbrev=7", "--match", "v*"], repo_root)
+    if not described:
+        described = _run_git(["describe", "--tags", "--long", "--abbrev=7"], repo_root)
+
+    release_tag: str | None = None
+    release_commit: str | None = None
+    commits_since_release: int | None = None
     if described:
         match = _GIT_DESCRIBE_RE.match(described)
         if match:
-            return VersionInfo(
-                version=version,
-                commit=match.group("commit"),
-                commits_since_tag=int(match.group("distance")),
-                dirty=bool(match.group("dirty")),
-                date=date,
-                base_tag=match.group("tag"),
-            )
+            release_tag = match.group("tag")
+            commits_since_release = int(match.group("distance"))
+            release_commit = _run_git(["rev-parse", "--short=7", f"{release_tag}^{{commit}}"], repo_root) or None
 
-    commit = _run_git(["rev-parse", "--short=7", "HEAD"], repo_root) or None
-    porcelain = _run_git(["status", "--porcelain"], repo_root) or ""
     return VersionInfo(
         version=version,
-        commit=commit,
-        commits_since_tag=None,
-        dirty=bool(porcelain),
-        date=date,
-        base_tag=None,
+        image_tag=image_tag,
+        image_ref=f"{image_name}:{image_tag}",
+        is_release=is_release,
+        commit=commit_out,
+        commit_timestamp=commit_timestamp,
+        dirty=dirty,
+        release_tag=release_tag,
+        release_commit=release_commit,
+        commits_since_release=commits_since_release,
     )
 
 
 def format_version(info: VersionInfo) -> str:
-    """Format `VersionInfo` into a compact single-line summary."""
-    parts = [f"pgfuseki {info.version}"]
-    meta: list[str] = []
+    """Format `VersionInfo` into a streamlined, Variant A multi-line summary."""
+    state_kind = "release" if info.is_release else "unreleased"
+    worktree = "dirty worktree" if info.dirty else "clean worktree"
+
+    lines = [
+        f"pgfuseki {info.image_tag}",
+        f"  Image tag:  {info.image_ref} ({state_kind}; {worktree})",
+    ]
     if info.commit:
-        meta.append(info.commit)
-    if info.commits_since_tag:
-        meta.append(f"+{info.commits_since_tag} since {info.base_tag or 'tag'}")
-    if info.dirty:
-        meta.append("dirty")
-    if info.date:
-        meta.append(info.date)
-    if meta:
-        parts.append(f"({', '.join(meta)})")
-    return " ".join(parts)
+        ts = f" ({info.commit_timestamp})" if info.commit_timestamp else ""
+        lines.append(f"  Commit:     {info.commit}{ts}")
+
+    if info.release_tag is not None and info.commits_since_release is not None:
+        rel_sha = f" ({info.release_commit})" if info.release_commit else ""
+        if info.commits_since_release == 0:
+            lines.append(f"  Release:    at {info.release_tag}{rel_sha} (0 commits ahead)")
+        else:
+            unit = "commit" if info.commits_since_release == 1 else "commits"
+            lines.append(f"  Release:    {info.commits_since_release} {unit} ahead of {info.release_tag}{rel_sha}")
+    else:
+        lines.append("  Release:    no release tags yet")
+
+    return "\n".join(lines)

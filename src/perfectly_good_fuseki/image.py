@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from pathlib import Path
 
 from perfectly_good_fuseki.common import (
@@ -23,7 +22,12 @@ from perfectly_good_fuseki.jena import (
     _semver_key,
     read_pinned_fuseki,
 )
-from perfectly_good_fuseki.version import read_project_version
+from perfectly_good_fuseki.version import (
+    has_exact_release_tag,
+    is_clean_worktree,
+    read_project_version,
+    short_commit_sha,
+)
 
 _MAVEN_LATEST_RE = re.compile(r"<latest>([0-9]+\.[0-9]+\.[0-9]+)</latest>")
 _APACHE_TARBALL_RE = re.compile(r"apache-jena-fuseki-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz")
@@ -46,54 +50,16 @@ def resolve_latest_fuseki_version(*, timeout: float = 15.0) -> str:
     die("unable to resolve latest Fuseki version from Maven Central or Apache; set FUSEKI_VERSION explicitly.")
 
 
-def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    try:
-        return subprocess.run(
-            ["git", *args],
-            cwd=str(repo_root),
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=2.0,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def _short_commit_sha(repo_root: Path) -> str:
-    res = _run_git(repo_root, "rev-parse", "--short", "HEAD")
-    sha = (res.stdout or "").strip() if res is not None else ""
-    return sha if res is not None and res.returncode == 0 and sha else "unknown"
+    return short_commit_sha(repo_root)
 
 
 def _is_clean_worktree(repo_root: Path) -> bool:
-    """Return True when tracked files and image-build inputs have no uncommitted changes."""
-    tracked = _run_git(repo_root, "status", "--porcelain", "--untracked-files=no")
-    if tracked is None or tracked.returncode != 0 or tracked.stdout.strip():
-        return False
-    build_inputs = _run_git(
-        repo_root,
-        "status",
-        "--porcelain",
-        "--",
-        "Dockerfile",
-        "entrypoint.sh",
-        "config",
-        "certs",
-    )
-    return build_inputs is not None and build_inputs.returncode == 0 and not build_inputs.stdout.strip()
+    return is_clean_worktree(repo_root)
 
 
 def _has_exact_release_tag(repo_root: Path, version: str) -> bool:
-    """Return True iff the working tree is clean and `HEAD` carries an exact `v<version>` release tag."""
-    if not _is_clean_worktree(repo_root):
-        return False
-
-    tags_res = _run_git(repo_root, "tag", "--points-at", "HEAD")
-    if tags_res is None or tags_res.returncode != 0:
-        return False
-    tags = {line.strip() for line in tags_res.stdout.splitlines() if line.strip()}
-    return f"v{version}" in tags or version in tags
+    return has_exact_release_tag(repo_root, version)
 
 
 def compute_image_tag(

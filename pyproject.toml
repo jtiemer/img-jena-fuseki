@@ -19,6 +19,7 @@ Issues = "https://github.com/jtiemer/perfectly-good-fuseki/issues"
 
 [project.scripts]
 pgfuseki = "perfectly_good_fuseki.cli:main"
+pgf = "perfectly_good_fuseki.cli:main"
 
 [dependency-groups]
 dev = [
