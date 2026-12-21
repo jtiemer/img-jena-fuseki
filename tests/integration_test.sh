@@ -473,6 +473,7 @@ EOF
   --read-only \
   --tmpfs /fuseki/run:mode=1777 \
   --tmpfs /tmp:mode=1777 \
+  -e "JVM_ARGS=-Dlog.appender=ConsoleJson -Xms512m -Xmx1g" \
   -p "${FUSEKI_PORT}:3030" \
   -v "${MOCK_CONFIG_DIR}:/fuseki/config:ro" \
   -v "${OVERRIDE_VOLUME}:/fuseki/data" \
@@ -494,12 +495,54 @@ if wait_healthy; then
     echo "=== Override Container Logs ==="
     "$ENGINE" logs "$OVERRIDE_NAME" || true
   fi
+
+  # ── 15b. Structured JSON logging (ConsoleJson) parses cleanly line-by-line ──
+  JSON_LOGS=$("$ENGINE" logs "$OVERRIDE_NAME" 2>/dev/null || true)
+  if printf '%s\n' "$JSON_LOGS" | python3 -c '
+import json, sys
+lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+assert lines, "expected at least one ConsoleJson log line"
+for i, line in enumerate(lines, 1):
+    obj = json.loads(line)
+    for key in ("time", "level", "thread", "logger", "message", "exception"):
+        assert key in obj, f"line {i} missing key {key!r}"
+'; then
+    pass "ConsoleJson normal startup/request logs parse as valid single-line JSON"
+  else
+    fail "ConsoleJson normal logs contained invalid JSON (logs: ${JSON_LOGS})"
+  fi
 else
   fail "override container failed to become healthy"
 fi
 
 "$ENGINE" rm -f "$OVERRIDE_NAME" >/dev/null 2>&1 || true
 "$ENGINE" volume rm -f "$OVERRIDE_VOLUME" >/dev/null 2>&1 || true
+
+# ── 15c. ConsoleJson encodes Java exceptions as valid single-line JSON ───────
+# Reuse MOCK_CONFIG_DIR with a broken TDB2 location under --read-only so Fuseki
+# throws and logs a real Java exception during startup.
+sed 's|tdb2:location "/fuseki/data/default"|tdb2:location "/readonly-invalid/default"|' \
+  "${ROOT_DIR}/config/config.ttl" > "${MOCK_CONFIG_DIR}/config.ttl"
+chmod 644 "${MOCK_CONFIG_DIR}/config.ttl"
+
+JSON_EXC_LOGS=$("$ENGINE" run --rm --read-only \
+  --tmpfs /fuseki/run:mode=1777 \
+  --tmpfs /tmp:mode=1777 \
+  -e "JVM_ARGS=-Dlog.appender=ConsoleJson -Xms256m -Xmx512m" \
+  -v "${MOCK_CONFIG_DIR}:/fuseki/config:ro" \
+  "$RESOLVED_IMAGE" 2>/dev/null || true)
+if printf '%s\n' "$JSON_EXC_LOGS" | python3 -c '
+import json, sys
+lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+assert lines, "expected ConsoleJson output on startup exception"
+parsed = [json.loads(line) for line in lines]
+assert any(obj.get("exception") for obj in parsed), f"expected at least one non-empty exception field: {parsed}"
+'; then
+  pass "ConsoleJson encodes Java exception stack traces into valid single-line JSON"
+else
+  fail "ConsoleJson exception log verification failed (logs: ${JSON_EXC_LOGS})"
+fi
+
 rm -rf "$MOCK_CONFIG_DIR"
 MOCK_CONFIG_DIR=""
 

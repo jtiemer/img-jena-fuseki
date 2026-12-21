@@ -13,7 +13,8 @@
     <!-- Lightweight, zero-dependency structured JSON layout -->
     <Console name="ConsoleJson" target="SYSTEM_OUT">
       <PatternLayout
-        pattern='{"time":"%d{yyyy-MM-dd&apos;T&apos;HH:mm:ss.SSSZZ}","level":"%level","thread":"%t","logger":"%c","message":"%enc{%msg}{JSON}"}%n'/>
+        alwaysWriteExceptions="false"
+        pattern='{"time":"%d{yyyy-MM-dd&apos;T&apos;HH:mm:ss.SSSZZ}","level":"%level","thread":"%enc{%t}{JSON}","logger":"%enc{%c}{JSON}","message":"%enc{%msg}{JSON}","exception":"%enc{%throwable}{JSON}"}%n'/>
     </Console>
   </Appenders>
   <Loggers>
