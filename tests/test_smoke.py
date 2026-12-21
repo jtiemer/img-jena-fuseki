@@ -128,3 +128,15 @@ def test_dockerfile_uses_fully_qualified_base_images() -> None:
         assert "/" in image_ref and ("." in registry or ":" in registry), (
             f"Unqualified base image reference in Dockerfile (breaks Podman without registries.conf): {line!r}"
         )
+
+
+def test_ci_tools_env_pins_amd64_and_arm64_checksums() -> None:
+    """ci-tools.env must pin valid 64-hex SHA-256 digests for Hadolint and both Trivy Linux arches."""
+    import re
+
+    from perfectly_good_fuseki.common import load_dotenv_file
+
+    tools = load_dotenv_file(ROOT_DIR / "ci-tools.env")
+    for key in ("HADOLINT_LINUX_X86_64_SHA256", "TRIVY_LINUX_64BIT_SHA256", "TRIVY_LINUX_ARM64_SHA256"):
+        digest = tools.get(key, "")
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), f"invalid or missing SHA-256 for {key} in ci-tools.env"

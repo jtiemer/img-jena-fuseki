@@ -102,9 +102,78 @@ jobs:
           path: release-dist/*
           retention-days: 1
 
+  container-matrix:
+    name: Verify Container (${{ matrix.target.arch }})
+    needs: [python-matrix]
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - arch: amd64
+            runner: ubuntu-latest
+            trivy_arch: 64bit
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            trivy_arch: ARM64
+    runs-on: ${{ matrix.target.runner }}
+    env:
+      ENGINE: docker
+      IMAGE_TAG: release-check-${{ matrix.target.arch }}
+      PGFUSEKI_TEST_IMAGE: pgfuseki:release-check-${{ matrix.target.arch }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python 3.14 --group dev
+
+      - name: Build Container Image (${{ matrix.target.arch }})
+        run: |
+          uv run pgfuseki image build --tag "${IMAGE_TAG}"
+          docker save "pgfuseki:${IMAGE_TAG}" -o /tmp/fuseki-image.tar
+
+      - name: Install Checksummed Trivy & Scan Image
+        env:
+          TRIVY_ARCH: ${{ matrix.target.trivy_arch }}
+        run: |
+          set -euo pipefail
+          source ci-tools.env
+
+          case "${TRIVY_ARCH}" in
+            64bit) EXPECTED_SHA="${TRIVY_LINUX_64BIT_SHA256}" ;;
+            ARM64) EXPECTED_SHA="${TRIVY_LINUX_ARM64_SHA256}" ;;
+            *) echo "Unsupported Trivy architecture: ${TRIVY_ARCH}" >&2; exit 1 ;;
+          esac
+
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz" \
+            -o /tmp/trivy.tar.gz
+          printf '%s  /tmp/trivy.tar.gz\n' "${EXPECTED_SHA}" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          rm -f /tmp/trivy /tmp/trivy.tar.gz
+
+          trivy image \
+            --input /tmp/fuseki-image.tar \
+            --format table \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --severity CRITICAL,HIGH \
+            --scanners vuln
+
+      - name: Run Integration Tests (${{ matrix.target.arch }})
+        run: uv run pytest -m integration -v
+
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare-release]
+    needs: [prepare-release, container-matrix]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -38,6 +38,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | **DevEx & Testing** | Repo-local Python dev CLI (`uv run pgfuseki`) replacing dev Bash scripts | Done | — |
 | | Pure `pytest` offline smoke + container integration suites + capability coverage | Done | — |
 | | Checksum-verified Trivy CVE/config scans, Gitleaks history scan, SHA-pinned CI | Done | — |
+| | Native `linux/amd64` + `linux/arm64` multi-arch build/scan/integration & Python 3.14/3.15 CI matrices | Done | `#119`, `#121` |
 | | Performance & stress benchmarks | Exploratory | — |
 | **Production & Release** | Fork-friendly immutable registry publish CI/CD & adaptable deployment templates | Next | `#91` |
 | | SBOM generation (Syft/CycloneDX) & Cosign attestation spike | Planned | `#15` |
