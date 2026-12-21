@@ -49,8 +49,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   constant-time `hmac.compare_digest` in Shiro hash verification) (#99).
 - Expanded container integration coverage to all 5 configured Lucene predicates (`rdfs:label`, `skos:prefLabel`,
   `skos:altLabel`, `rdfs:comment`, `skos:definition`), SPARQL `ASK`/`CONSTRUCT`/`DESCRIBE` + content negotiation
-  (Turtle, JSON-LD, RDF/XML, CSV), offline `tdb2.tdbloader` + `jena.textindexer` + `tdb2.tdbcompact`, and online
-  `/$/compact/default` (#115).
+  (Turtle, JSON-LD, RDF/XML, CSV), offline `tdb2.tdbloader` + `jena.textindexer` + `tdb2.tdbcompact`, online
+  `/$/compact/default`, and a complete `(principal, endpoint, HTTP verb)` RBAC & partial-override truth table (#115,
+  #117).
 - Expanded Apache Shiro RBAC to three default roles/users (`admin`, `rw_user`, `ro_user`), separating dataset
   read/write (`rw_user`) from control-plane `/$/**` administration (`admin`), renaming `reader` -> `ro_user`, and
   extending the `entrypoint.sh` fail-closed startup guard to all three shipped hashes (#113).
