@@ -159,14 +159,15 @@ GitHub Release and GHCR container publishing are handled via `.github/workflows/
 `workflow_dispatch`:
 1. Runs the Python compatibility matrix (`3.14`, `3.15`) and verifies the release tag matches `.cz.toml` and
    `pyproject.toml`.
-2. Builds, Trivy-scans, and runs all 14 integration tests natively on both `linux/amd64` (`ubuntu-latest`) and
-   `linux/arm64` (`ubuntu-24.04-arm`), uploading the exact verified image tarballs only after all checks pass.
+2. Builds, Trivy-scans, generates validated CycloneDX JSON SBOMs (`trivy image --format cyclonedx`), and runs all 15
+   integration tests natively on both `linux/amd64` (`ubuntu-latest`) and `linux/arm64` (`ubuntu-24.04-arm`), uploading
+   the exact verified image tarballs and SBOMs only after all checks pass.
 3. In `publish-release` (the sole job granted write permissions), loads and pushes those exact verified artifacts with
    zero rebuilds to `ghcr.io/<owner>/pgfuseki` (overridable via `vars.IMAGE_REGISTRY` / `vars.IMAGE_NAME` for forks),
    assembles a single multi-arch OCI manifest list tagged `:X.Y.Z`, `:X.Y` (plus `:X` for `>=1.0`), and `:latest`
-   (skipped for pre-releases), attaches GitHub SLSA build provenance (`actions/attest-build-provenance`), and creates
-   the GitHub Release with source archive, `SHA256SUMS.txt`, immutable `@sha256:...` digest, and bundled dependency
-   versions.
+   (skipped for pre-releases), attaches GitHub SLSA build provenance (`actions/attest-build-provenance`) and per-arch
+   CycloneDX SBOM attestations (`actions/attest-sbom`), and creates the GitHub Release with source archive, CycloneDX
+   SBOMs, `SHA256SUMS.txt`, immutable digests, and bundled dependency versions.
 
 ### Dependency management
 

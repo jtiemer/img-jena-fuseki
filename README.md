@@ -101,9 +101,10 @@ checksum-verified Trivy CVE scans, and all 14 integration tests on both native a
 - **Immutable version tags**: once published, `:X.Y.Z` is never overwritten in place. Security updates to Alpine,
   Temurin, or Apache Jena/Fuseki ship as new SemVer **patch releases** (`0.2.1`, `0.2.2`, …), advancing `:0.2` and
   `:latest` atomically while preserving reproducibility of earlier tags.
-- **SLSA build provenance**: every release image includes a GitHub Artifact Attestation verifiable via
-  `gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version> --owner jtiemer`. See [SECURITY.md](SECURITY.md) for
-  details and vulnerability reporting.
+- **SLSA build provenance & CycloneDX SBOMs**: every release image includes a signed SLSA provenance attestation
+  (multi-arch digest) and per-arch CycloneDX JSON SBOM attestations (`actions/attest-sbom`, also attached as release
+  assets) verifiable via `gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version> --owner jtiemer`. See
+  [SECURITY.md](SECURITY.md) for details and vulnerability reporting.
 
 ## Build from Source
 
