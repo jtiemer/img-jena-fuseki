@@ -16,8 +16,19 @@ Guidelines for developing and contributing to this repository.
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `scripts/` | Build (`build-image.sh`), container lifecycle (`manage-container.sh`), image cleanup (`prune-images.sh`) |
-| `src/` | Python development tooling (`perfectly_good_fuseki`) |
+| `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
 | `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`), `pytest` unit suite |
+
+## Python Dev CLI (`uv run pgfuseki`)
+
+Development commands are being consolidated into a repo-local Python CLI invoked via `uv run pgfuseki` (using
+`[dependency-groups] dev`; not intended for production installation):
+
+```bash
+uv run pgfuseki version --json
+uv run pgfuseki ping --port 3030 --wait 30
+uv run pgfuseki auth hash-password --user admin --roles admin
+```
 | `docs/` | Architecture overview, development guide, operations guide, runbook |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 

@@ -72,7 +72,11 @@ using either:
 
 - **Argon2id (recommended, Shiro 2 CLI hasher)**: `java -jar shiro-tools-hasher-<version>-cli.jar -p` (outputs
   `"$shiro2$argon2id$..."`).
-- **Salted 500,000-iteration SHA-256 (stdlib Python, zero extra tooling)**:
+- **Salted 500,000-iteration SHA-256 (repo dev CLI or stdlib Python)**:
+  ```bash
+  uv run pgfuseki auth hash-password --user admin --roles admin
+  ```
+  Or with standalone stdlib Python (no repo checkout required):
   ```bash
   python3 -c 'import base64, getpass, hashlib, os
   salt = os.urandom(16)
