@@ -17,19 +17,31 @@ RUN apk upgrade --no-cache \
 # Set default shell option to fail-fast on pipes
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
-# Download and extract Apache Jena Fuseki
+# Download, verify SHA-512 checksum, and extract Apache Jena Fuseki
 RUN mkdir -p /fuseki \
     && test -n "${FUSEKI_VERSION}" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/apache-jena-fuseki-${FUSEKI_VERSION}.tar.gz" \
-      | tar -xz -C /tmp \
-    && mv "/tmp/apache-jena-fuseki-${FUSEKI_VERSION}" "${FUSEKI_HOME}"
+    && TARBALL="apache-jena-fuseki-${FUSEKI_VERSION}.tar.gz" \
+    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}" -o "/tmp/${TARBALL}" \
+    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512" \
+    && EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512") \
+    && test "${#EXPECTED_SHA512}" -eq 128 \
+    && printf '%s  %s\n' "${EXPECTED_SHA512}" "/tmp/${TARBALL}" | sha512sum -c - \
+    && tar -xzf "/tmp/${TARBALL}" -C /tmp \
+    && mv "/tmp/apache-jena-fuseki-${FUSEKI_VERSION}" "${FUSEKI_HOME}" \
+    && rm -f "/tmp/${TARBALL}" "/tmp/${TARBALL}.sha512"
 
-# Download and extract Apache Jena CLI Tools
+# Download, verify SHA-512 checksum, and extract Apache Jena CLI Tools
 RUN mkdir -p /fuseki/jena-cli \
     && test -n "${JENA_CLI_TOOLS_VERSION}" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/apache-jena-${JENA_CLI_TOOLS_VERSION}.tar.gz" \
-      | tar -xz -C /tmp \
-    && mv "/tmp/apache-jena-${JENA_CLI_TOOLS_VERSION}"/* /fuseki/jena-cli/
+    && TARBALL="apache-jena-${JENA_CLI_TOOLS_VERSION}.tar.gz" \
+    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}" -o "/tmp/${TARBALL}" \
+    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512" \
+    && EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512") \
+    && test "${#EXPECTED_SHA512}" -eq 128 \
+    && printf '%s  %s\n' "${EXPECTED_SHA512}" "/tmp/${TARBALL}" | sha512sum -c - \
+    && tar -xzf "/tmp/${TARBALL}" -C /tmp \
+    && mv "/tmp/apache-jena-${JENA_CLI_TOOLS_VERSION}"/* /fuseki/jena-cli/ \
+    && rm -f "/tmp/${TARBALL}" "/tmp/${TARBALL}.sha512"
 
 # Prune unnecessary files (Windows scripts, sources, documentation)
 RUN find /fuseki -type f \( -name "*.bat" -o -name "*.cmd" -o -name "*.exe" \) -delete \
