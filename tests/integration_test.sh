@@ -82,7 +82,7 @@ fi
 cleanup() {
   TEST_HASH="${TEST_HASH:-}" bash "$MANAGE" stop test >/dev/null 2>&1 || true
   TEST_HASH="${TEST_HASH:-}" bash "$MANAGE" delete test >/dev/null 2>&1 || true
-  "$ENGINE" rm -f "${TEST_CONTAINER_NAME:-}-override" "${TEST_CONTAINER_NAME:-}-exc" >/dev/null 2>&1 || true
+  "$ENGINE" rm -f "${TEST_CONTAINER_NAME:-}-override" >/dev/null 2>&1 || true
   "$ENGINE" volume rm -f "${TEST_DATA_VOLUME:-}-override" >/dev/null 2>&1 || true
   if [[ -n "${MOCK_CONFIG_DIR:-}" && -d "$MOCK_CONFIG_DIR" ]]; then
     rm -rf "$MOCK_CONFIG_DIR"
@@ -519,49 +519,58 @@ fi
 "$ENGINE" volume rm -f "$OVERRIDE_VOLUME" >/dev/null 2>&1 || true
 
 # ── 15c. ConsoleJson encodes Java exceptions as valid single-line JSON ───────
-# Reuse MOCK_CONFIG_DIR with a valid config.ttl and an invalid Shiro realm class
-# so Shiro/Jetty logs a real multiline Java exception through Log4j2 ConsoleJson.
-EXC_NAME="${TEST_CONTAINER_NAME}-exc"
-cp "${ROOT_DIR}/config/config.ttl" "${MOCK_CONFIG_DIR}/config.ttl"
-cat << 'EOF' > "${MOCK_CONFIG_DIR}/shiro.ini"
-[main]
-pwRealm = com.example.NonExistentRealm
-securityManager.realms = $pwRealm
+# Compile a minimal SLF4J probe against the image's fuseki-server.jar and run
+# it inside the image with /fuseki/config/log4j2.xml and ConsoleJson enabled,
+# proving real multiline Java stack traces stay valid single-line JSON.
+if command -v javac >/dev/null 2>&1; then
+  PROBE_DIR="${MOCK_CONFIG_DIR}/probe"
+  mkdir -p "$PROBE_DIR"
+  "$ENGINE" run --rm --entrypoint cat "$RESOLVED_IMAGE" /fuseki/app/fuseki-server.jar > "${PROBE_DIR}/fuseki-server.jar"
+  cat << 'EOF' > "${PROBE_DIR}/JsonExceptionProbe.java"
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class JsonExceptionProbe {
+  public static void main(String[] args) {
+    Logger log = LoggerFactory.getLogger("test.json.exception");
+    log.error("synthetic failure", new RuntimeException("boom\n\"quoted\""));
+  }
+}
 EOF
-chmod 644 "${MOCK_CONFIG_DIR}/config.ttl" "${MOCK_CONFIG_DIR}/shiro.ini"
+  javac --release 17 -cp "${PROBE_DIR}/fuseki-server.jar" -d "$PROBE_DIR" "${PROBE_DIR}/JsonExceptionProbe.java"
+  rm -f "${PROBE_DIR}/fuseki-server.jar"
+  chmod 755 "$PROBE_DIR"
+  chmod 644 "${PROBE_DIR}/JsonExceptionProbe.class"
 
-"$ENGINE" run -d \
-  --name "$EXC_NAME" \
-  --read-only \
-  --tmpfs /fuseki/run:mode=1777 \
-  --tmpfs /tmp:mode=1777 \
-  --tmpfs /fuseki/data:mode=1777 \
-  -e "JVM_ARGS=-Dlog.appender=ConsoleJson -Xms256m -Xmx512m" \
-  -v "${MOCK_CONFIG_DIR}:/fuseki/config:ro" \
-  "$RESOLVED_IMAGE" >/dev/null
+  JSON_EXC_LOGS=$("$ENGINE" run --rm --read-only \
+    --tmpfs /tmp:mode=1777 \
+    --entrypoint /custom-jre/bin/java \
+    -v "${PROBE_DIR}:/probe:ro" \
+    "$RESOLVED_IMAGE" \
+    -Dlog4j.configurationFile=/fuseki/config/log4j2.xml \
+    -Dlog.appender=ConsoleJson \
+    -cp /probe:/fuseki/app/fuseki-server.jar \
+    JsonExceptionProbe 2>/dev/null)
 
-JSON_EXC_LOGS=""
-for _ in $(seq 1 15); do
-  JSON_EXC_LOGS=$("$ENGINE" logs "$EXC_NAME" 2>/dev/null || true)
-  if printf '%s' "$JSON_EXC_LOGS" | grep -q "NonExistentRealm"; then
-    break
-  fi
-  sleep 1
-done
-"$ENGINE" rm -f "$EXC_NAME" >/dev/null 2>&1 || true
-
-if printf '%s\n' "$JSON_EXC_LOGS" | python3 -c '
+  if printf '%s\n' "$JSON_EXC_LOGS" | python3 -c '
 import json, sys
 lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
-assert lines, "expected ConsoleJson output on startup exception"
+assert lines, "expected ConsoleJson output from JsonExceptionProbe"
 parsed = [json.loads(line) for line in lines]
-exceptions = [obj.get("exception", "") for obj in parsed if obj.get("exception")]
-assert exceptions, f"expected at least one non-empty exception field: {parsed}"
-assert any("NonExistentRealm" in exc or "\n" in exc for exc in exceptions), f"unexpected exception payload: {exceptions}"
+matches = [
+    obj for obj in parsed
+    if obj.get("message") == "synthetic failure"
+    and "RuntimeException" in obj.get("exception", "")
+    and "JsonExceptionProbe.main" in obj.get("exception", "")
+]
+assert matches, f"expected encoded exception stack trace in JSON log: {parsed}"
 '; then
-  pass "ConsoleJson encodes Java exception stack traces into valid single-line JSON"
+    pass "ConsoleJson encodes Java exception stack traces into valid single-line JSON"
+  else
+    fail "ConsoleJson exception log verification failed (logs: ${JSON_EXC_LOGS})"
+  fi
 else
-  fail "ConsoleJson exception log verification failed (logs: ${JSON_EXC_LOGS})"
+  echo "  SKIP  javac not available on host; skipping ConsoleJson Java exception probe"
 fi
 
 rm -rf "$MOCK_CONFIG_DIR"
