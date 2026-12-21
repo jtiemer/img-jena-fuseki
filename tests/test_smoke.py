@@ -34,6 +34,7 @@ REQUIRED_FILES = [
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",
+    "docs/ROADMAP.md",
     "docs/architecture/overview.md",
     "docs/development/guide.md",
     "docs/operations/operations.md",
