@@ -400,7 +400,7 @@ jobs:
           fi
 
           gh release create "${TAG}" downloaded-artifacts/release-artifacts/* \
-            --title "perfectly-good-fuseki ${TAG}" \
+            --title "pgfuseki ${TAG}" \
             --notes "$(cat /tmp/release-notes-header.md)" \
             --generate-notes \
             ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
