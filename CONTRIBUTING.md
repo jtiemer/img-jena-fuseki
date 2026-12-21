@@ -39,17 +39,18 @@ Commitizen validates commit messages locally (`commit-msg` hook) and manages ver
 
 ## Releases & Version Bumps
 
-Every pull request into `main` must bump the version (at least a patch bump) in both `.cz.toml` and `pyproject.toml`
-(enforced by CI, excluding automated Dependabot PRs):
+This repository follows standard [Semantic Versioning](https://semver.org/) with Commitizen:
 
-```bash
-uv run cz bump --increment PATCH --files-only   # or MINOR / MAJOR
-uv lock
-```
-
-Git tags (`v<version>`) and GitHub Releases are **not** created automatically on merge. When cutting an explicit
-release, tag the target commit on `main` and publish via `.github/workflows/release.yml` (`workflow_dispatch` or `v*`
-tag push).
+- **Regular PRs do not bump the version.** Merge `feat/`, `fix/`, `chore/`, `refactor/`, and `docs/` PRs into `main`
+  without editing `.cz.toml` or `pyproject.toml`. CI verifies `.cz.toml == pyproject.toml` parity on every PR.
+- **Versions are bumped only when cutting an explicit release** via a release branch (`release/vX.Y.Z`):
+  ```bash
+  uv run cz bump --changelog --files-only
+  uv lock
+  ```
+  Merge the release PR into `main`, then create and push the `vX.Y.Z` tag (or trigger `.github/workflows/release.yml`
+  via `workflow_dispatch`) to publish the GitHub Release. Git tags and releases are **never** created automatically on
+  regular merges.
 
 ## Code Quality (Local Setup)
 
@@ -92,6 +93,6 @@ Before opening a pull request into `main`, verify locally:
    uv run pytest -m integration -v
    ```
 
-Pull requests into `main` enforce **Secret Scan (gitleaks)** and **Static Checks** (including the PR version-bump
-check). After merging into `main`, CI runs **Build Image**, **Vulnerability Scan**, and **Integration Tests** (also
-available on demand via `workflow_dispatch`). Always verify image builds and integration tests locally before merging.
+Pull requests into `main` enforce **Secret Scan (gitleaks)** and **Static Checks** (including version metadata parity).
+After merging into `main`, CI runs **Build Image**, **Vulnerability Scan**, and **Integration Tests** (also available
+on demand via `workflow_dispatch`). Always verify image builds and integration tests locally before merging.

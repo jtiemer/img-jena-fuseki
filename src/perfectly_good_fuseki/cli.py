@@ -228,9 +228,20 @@ def build_parser() -> argparse.ArgumentParser:
     image_sub = p_image.add_subparsers(dest="image_command")
 
     p_build = image_sub.add_parser("build", help="Build the container image from Dockerfile.")
-    p_build.add_argument("-r", "--release", action="store_true", help="Tag image with exact project version.")
-    p_build.add_argument("--for-tests", action="store_true", help="Tag image as <version>-test.")
-    p_build.add_argument("--tag", default=None, help="Explicit image tag override.")
+    p_build.add_argument(
+        "-r",
+        "--release",
+        action="store_true",
+        help="Force exact `<version>` tag and advance `:latest` (auto-selected on clean `v<version>` git tags).",
+    )
+    p_build.add_argument(
+        "--for-tests", action="store_true", help="Tag image as <version>-test (does not move :latest)."
+    )
+    p_build.add_argument(
+        "--tag",
+        default=None,
+        help="Explicit image tag override (use 'dev' to force <version>-<sha>[-dirty]; does not move :latest).",
+    )
     p_build.add_argument("--image-name", default=None, help="Image name override (default: pgfuseki).")
     p_build.add_argument("--fuseki-version", default=None, help="Pin Apache Jena Fuseki version.")
     p_build.add_argument("--jena-cli-version", default=None, help="Pin Apache Jena CLI tools version.")
