@@ -1,7 +1,5 @@
 """Version, git release-distance provenance, and image-tag parity helpers."""
 
-from __future__ import annotations
-
 import re
 import subprocess
 import tomllib
@@ -73,7 +71,7 @@ def _run_git_proc(repo_root: Path, *args: str) -> subprocess.CompletedProcess[st
             check=False,
             timeout=2.0,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
 
 

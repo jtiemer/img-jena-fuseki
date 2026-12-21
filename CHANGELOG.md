@@ -47,6 +47,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Hardened unit and integration test suites (fixture-isolated seeding, `--read-only` write-denial verification,
   SKOS/negative Lucene checks, GSP `DELETE`, expanded Shiro RBAC and partial default-credential override tests, and
   constant-time `hmac.compare_digest` in Shiro hash verification) (#99).
+- Raised minimum Python requirement for the repo-local dev CLI to `>=3.14` (modernized for PEP 649 deferred
+  annotations and PEP 758 exception syntax), added a `["3.14", "3.15"]` Python compatibility matrix in
+  `release.yml` and `ci.yml` (`workflow_dispatch`), and added live/dynamic status badges to `README.md` (#119).
 - Expanded container integration coverage to all 5 configured Lucene predicates (`rdfs:label`, `skos:prefLabel`,
   `skos:altLabel`, `rdfs:comment`, `skos:definition`), SPARQL `ASK`/`CONSTRUCT`/`DESCRIBE` + content negotiation
   (Turtle, JSON-LD, RDF/XML, CSV), offline `tdb2.tdbloader` + `jena.textindexer` + `tdb2.tdbcompact`, online

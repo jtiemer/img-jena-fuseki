@@ -46,10 +46,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       - name: Sync Locked Dev Environment
-        run: uv sync --locked --python 3.12 --group dev
+        run: uv sync --locked --python 3.14 --group dev
 
       - name: Install Checksummed Hadolint & Trivy
         run: |
@@ -108,6 +108,32 @@ jobs:
       - name: Run Trivy Config Scan
         run: trivy config --exit-code 1 --severity CRITICAL,HIGH .
 
+  python-matrix:
+    name: Python Compatibility (${{ matrix.python-version }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install "${{ matrix.python-version }}"
+
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python "${{ matrix.python-version }}" --group dev
+
+      - name: Run Unit & Smoke Tests
+        run: uv run --python "${{ matrix.python-version }}" pytest -v
+
   build-image:
     name: Build Image
     needs: [static-checks]
@@ -126,10 +152,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       - name: Sync Locked Dev Environment
-        run: uv sync --locked --python 3.12 --group dev
+        run: uv sync --locked --python 3.14 --group dev
 
       - name: Build Container Image
         run: uv run pgfuseki image build --tag "${IMAGE_TAG}"
@@ -197,10 +223,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       - name: Sync Locked Dev Environment
-        run: uv sync --locked --python 3.12 --group dev
+        run: uv sync --locked --python 3.14 --group dev
 
       - name: Download Image Artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

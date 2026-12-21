@@ -1,6 +1,13 @@
 # Apache Jena/Fuseki Database Service (container image)
 
-> *It wears a shirt and a tie. Clearly, it must be enterprise-grade.*
+[![CI/CD Pipeline](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml)
+[![Upstream Jena Check](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml/badge.svg)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml)
+[![Release](https://img.shields.io/github/v/release/jtiemer/perfectly-good-fuseki)](https://github.com/jtiemer/perfectly-good-fuseki/releases)
+[![Fuseki](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjtiemer%2Fperfectly-good-fuseki%2Fmain%2Ffuseki-versions.env&search=FUSEKI_VERSION%3D%28%5B0-9.%5D%2B%29&replace=%241&label=Fuseki&color=blue)](fuseki-versions.env)
+[![Python](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjtiemer%2Fperfectly-good-fuseki%2Fmain%2Fpyproject.toml&query=%24.project.requires-python&label=Python&color=3776AB)](pyproject.toml)
+[![License](https://img.shields.io/github/license/jtiemer/perfectly-good-fuseki)](LICENSE)
+
+> **It wears a shirt and a tie. Clearly, it must be enterprise-grade.**
 >
 > Is this the best Fuseki image since sliced bread? No. Can it tie its own shoelaces? Also no. Does it look respectable
 > with its shirt and tie? Strictly speaking, no, but to the casual observer it will totally pass as a professional,

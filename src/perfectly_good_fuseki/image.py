@@ -1,7 +1,5 @@
 """Container image build, Fuseki version resolution, and dangling image pruning."""
 
-from __future__ import annotations
-
 import os
 import re
 from pathlib import Path
