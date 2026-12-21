@@ -28,6 +28,10 @@ Development commands are being consolidated into a repo-local Python CLI invoked
 uv run pgfuseki version --json
 uv run pgfuseki ping --port 3030 --wait 30
 uv run pgfuseki auth hash-password --user admin --roles admin
+uv run pgfuseki image build
+uv run pgfuseki dev create
+uv run pgfuseki dev status --json
+uv run pgfuseki data compact
 ```
 | `docs/` | Architecture overview, development guide, operations guide, runbook |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
@@ -48,23 +52,22 @@ fallback), detects the container engine (`podman` preferred, `docker` fallback, 
 
 Configuration: `.env.build` sets optional `FUSEKI_VERSION`, `JENA_CLI_TOOLS_VERSION`, and `IMAGE_NAME`.
 
-## Run Container
+## Run Dev Container
 
-`scripts/manage-container.sh <create|start|stop|delete|upgrade> <dev|test> [tag]`:
+`uv run pgfuseki dev <create|start|stop|restart|upgrade|delete|status|logs>`:
 
-- **`dev`**: persistent, deterministically-named container (`${CONTAINER_NAME}-dev`) and data volume
-  (`${CONTAINER_NAME}-dev-data`). Config volume from `FUSEKI_CONFIG_VOLUME` in `.env.run` mounted read-only.
-- **`test`**: disposable container with a unique hash suffix. Dedicated data volume per instance. Concurrent instances
-  tracked in `.manage-container-test.state`. Every invocation sweeps and deletes untracked test containers/volumes.
-- Both use read-only root filesystem with `/fuseki/run` and `/tmp` on `tmpfs`.
-- `create`/`upgrade` accept an optional `[tag]`. Without one, `dev` defaults to the newest local non-test build tag
-  (`<version>-<commit-sha>`), and `test` defaults to the newest local `*-test` tag (building one if absent).
-  `IMAGE_TAG` env var overrides both.
-- `upgrade` targets dev only (test containers are recreated via `create test`).
-- Port auto-resolution: increments past occupied ports.
+- Persistent, deterministically-named container (`${CONTAINER_NAME}-dev`) and data volume (`${CONTAINER_NAME}-dev-data`).
+- Read-only root filesystem with `/fuseki/run` and `/tmp` on `tmpfs`, mounting `FUSEKI_CONFIG_VOLUME` (or repo
+  `config/` by default) read-only.
+- `create` and `upgrade` accept an optional `[tag]`; without one, they resolve the newest local non-test build tag
+  (`<version>-<commit-sha>`) and build locally if absent.
+- `upgrade` recreates the container while preserving running/stopped state and data volume.
+- `TIME_WAIT`-aware port resolution and `/$/ping` health-gate polling; supports `--dry-run` and `status --json`.
+- Offline TDB2 wrappers (`uv run pgfuseki data query|load|compact`) automatically stop a running dev container before
+  invoking `--entrypoint tdb2.*` and restart it afterward so TDB2's exclusive JVM lock is respected.
 
 Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_VOLUME`, `REQUIRE_LUCENE`,
-`FUSEKI_ENDPOINT_HEALTH`.
+`ALLOW_DEFAULT_CREDENTIALS`, and `FUSEKI_ENDPOINT_HEALTH`.
 
 ## Testing
 

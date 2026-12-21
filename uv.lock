@@ -385,7 +385,7 @@ wheels = [
 
 [[package]]
 name = "perfectly-good-fuseki"
-version = "0.1.13"
+version = "0.1.14"
 source = { editable = "." }
 
 [package.dev-dependencies]

@@ -21,13 +21,13 @@ uv run pgfuseki image build
 ### 3. Create and start dev container
 
 ```bash
-bash scripts/manage-container.sh create dev
+uv run pgfuseki dev create
 ```
 
 ### 4. Verify health
 
 ```bash
-curl -fsS http://localhost:3030/$/ping
+uv run pgfuseki ping
 ```
 
 Expected: ISO 8601 timestamp. If nothing returns, do not assume it is merely stunned.
@@ -78,9 +78,7 @@ SELECT ?s ?label WHERE { (?s ?score ?label) text:query (rdfs:label \"test\") . }
 Restart and re-query:
 
 ```bash
-bash scripts/manage-container.sh stop dev
-bash scripts/manage-container.sh start dev
-# wait for health check
+uv run pgfuseki dev restart
 curl -fsS -u admin:change-me \
   -H "Accept: application/sparql-results+json" \
   -G "http://localhost:3030/default/query" \
@@ -118,8 +116,7 @@ issues `#31` and `#32`.
 Remove the container and data volume cleanly so that it becomes an ex-container:
 
 ```bash
-bash scripts/manage-container.sh delete dev
-docker volume rm fuseki-dev-data
+uv run pgfuseki dev delete --purge-volume
 ```
 
 ---
@@ -131,7 +128,7 @@ docker volume rm fuseki-dev-data
 The port auto-resolves. Override manually:
 
 ```bash
-FUSEKI_PORT=3031 bash scripts/manage-container.sh create dev
+uv run pgfuseki dev create --port 3031
 ```
 
 Or find the current listener:
@@ -145,7 +142,7 @@ docker ps | grep 3030
 Entrypoint checks for `text:TextDataset` in `config.ttl`. To run without fulltext:
 
 ```bash
-REQUIRE_LUCENE=false bash scripts/manage-container.sh create dev
+REQUIRE_LUCENE=false uv run pgfuseki dev create
 ```
 
 ### Invalid credentials
@@ -158,11 +155,10 @@ docker exec fuseki-dev cat /fuseki/config/shiro.ini
 
 ### Offline database query
 
-Query TDB2 directly via CLI (server must be stopped):
+Query TDB2 directly via CLI (automatically stops and restarts the dev container to release TDB2's lock):
 
 ```bash
-docker exec -it fuseki-dev tdb2.tdbquery \
-  --loc=/fuseki/data/default "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
+uv run pgfuseki data query "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
 ```
 
 ### Container permission errors
