@@ -35,6 +35,8 @@ CONTRIBUTING.md
 .pre-commit-config.yaml
 .cz.toml
 .editorconfig
+ci-tools.env
+fuseki-versions.env
 
 
 # Uncommitted Certificates

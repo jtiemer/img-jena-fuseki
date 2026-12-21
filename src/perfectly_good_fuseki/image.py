@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from perfectly_good_fuseki.common import (
@@ -18,28 +16,17 @@ from perfectly_good_fuseki.common import (
     run_cmd,
 )
 from perfectly_good_fuseki.container import detect_runtime
+from perfectly_good_fuseki.jena import (
+    APACHE_BINARIES_URL,
+    MAVEN_METADATA_URL,
+    _fetch_text,
+    _semver_key,
+    read_pinned_fuseki,
+)
 from perfectly_good_fuseki.version import read_project_version
-
-MAVEN_METADATA_URL = "https://repo1.maven.org/maven2/org/apache/jena/jena-fuseki-server/maven-metadata.xml"
-APACHE_BINARIES_URL = "https://downloads.apache.org/jena/binaries/"
 
 _MAVEN_LATEST_RE = re.compile(r"<latest>([0-9]+\.[0-9]+\.[0-9]+)</latest>")
 _APACHE_TARBALL_RE = re.compile(r"apache-jena-fuseki-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz")
-
-
-def _semver_key(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
-
-
-def _fetch_text(url: str, *, timeout: float = 15.0) -> str | None:
-    if not url.startswith("https://"):
-        raise ValueError(f"refusing non-HTTPS URL: {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "perfectly-good-fuseki-dev-cli"})  # noqa: S310 - HTTPS enforced above
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - HTTPS enforced above
-            return resp.read().decode("utf-8", errors="replace")
-    except (urllib.error.URLError, OSError, TimeoutError):
-        return None
 
 
 def resolve_latest_fuseki_version(*, timeout: float = 15.0) -> str:
@@ -188,8 +175,23 @@ def build_image(
         release=eff_release,
         for_tests=eff_for_tests,
     )
-    eff_fuseki_ver = fuseki_version or env.get("FUSEKI_VERSION") or resolve_latest_fuseki_version()
+    pinned = read_pinned_fuseki(root) if (root / "fuseki-versions.env").is_file() else None
+    eff_fuseki_ver = (
+        fuseki_version
+        or env.get("FUSEKI_VERSION")
+        or (pinned.version if pinned is not None else resolve_latest_fuseki_version())
+    )
     eff_jena_ver = jena_cli_version or env.get("JENA_CLI_TOOLS_VERSION") or eff_fuseki_ver
+    eff_fuseki_sha = (
+        env.get("FUSEKI_SHA512")
+        if env.get("FUSEKI_SHA512")
+        else (pinned.fuseki_sha512 if pinned is not None and eff_fuseki_ver == pinned.version else "")
+    )
+    eff_cli_sha = (
+        env.get("JENA_CLI_SHA512")
+        if env.get("JENA_CLI_SHA512")
+        else (pinned.jena_cli_sha512 if pinned is not None and eff_jena_ver == pinned.version else "")
+    )
     rt = detect_runtime(runtime)
 
     full_ref = f"{eff_image}:{eff_tag}"
@@ -200,6 +202,10 @@ def build_image(
         f"FUSEKI_VERSION={eff_fuseki_ver}",
         "--build-arg",
         f"JENA_CLI_TOOLS_VERSION={eff_jena_ver}",
+        "--build-arg",
+        f"FUSEKI_SHA512={eff_fuseki_sha}",
+        "--build-arg",
+        f"JENA_CLI_SHA512={eff_cli_sha}",
         "-t",
         full_ref,
         "-f",
