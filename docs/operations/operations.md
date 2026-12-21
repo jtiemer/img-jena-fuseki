@@ -38,7 +38,7 @@ The container bundles `tdb2.tdbbackup`. Stop the server first (TDB2 forbids conc
 
 ```bash
 uv run pgfuseki dev stop
-docker run --rm --entrypoint tdb2.tdbbackup -v fuseki-dev-data:/fuseki/data pgfuseki:latest \
+docker run --rm --entrypoint tdb2.tdbbackup -v fuseki-dev-data:/fuseki/data pgfuseki:<tag> \
   --loc=/fuseki/data/default
 ```
 
@@ -107,7 +107,7 @@ Or invoke directly offline against a stopped container's volume:
 docker run --rm --entrypoint tdb2.tdbloader \
   -v fuseki-dev-data:/fuseki/data \
   -v /path/to/dataset.nt:/import/dataset.nt:ro \
-  pgfuseki:latest --loc=/fuseki/data/default /import/dataset.nt
+  pgfuseki:<tag> --loc=/fuseki/data/default /import/dataset.nt
 ```
 
 ### Database compaction
@@ -160,7 +160,7 @@ docker run -d \
   -v fuseki-dev-data:/fuseki/data \
   -v /path/to/config:/fuseki/config:ro \
   -p 3030:3030 \
-  pgfuseki:latest
+  pgfuseki:<tag>
 ```
 
 ## Capacity Planning
