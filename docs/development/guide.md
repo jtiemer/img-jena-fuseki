@@ -17,10 +17,12 @@ Guidelines for developing and contributing to this repository.
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
 | `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_image.py`, `test_dev_cli.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
+| `docs/` | Architecture overview, development guide, operations guide, runbook, roadmap |
+| `certs/` | Corporate CA certificates for TLS interception proxies |
 
 ## Python Dev CLI (`uv run pgfuseki`)
 
-Development commands are being consolidated into a repo-local Python CLI invoked via `uv run pgfuseki` (using
+Development commands are consolidated in a repo-local Python CLI invoked via `uv run pgfuseki` (using
 `[dependency-groups] dev`; not intended for production installation):
 
 ```bash
@@ -32,20 +34,21 @@ uv run pgfuseki dev create
 uv run pgfuseki dev status --json
 uv run pgfuseki data compact
 ```
-| `docs/` | Architecture overview, development guide, operations guide, runbook |
-| `certs/` | Corporate CA certificates for TLS interception proxies |
 
 ## Build & Prune Image
 
 `uv run pgfuseki image build` resolves the latest stable Fuseki version from Maven Central (with Apache mirror
 fallback), detects the container engine (`podman` preferred, `docker` fallback, overridable via `--runtime`,
-`PGFUSEKI_RUNTIME`, or `ENGINE`), and tags the image:
+`PGFUSEKI_RUNTIME`, or `ENGINE`), and tags the image automatically from git state:
 
-| Build Mode | Tag Format | Example |
-|---|---|---|
-| Default (all branches) | `<version>-<commit-sha>` | `pgfuseki:0.1.13-c43f276` |
-| `--release` / `-r` flag | `<version>` | `pgfuseki:0.1.13` |
-| `--for-tests` / `FOR_TESTS=true` | `<version>-test` | `pgfuseki:0.1.13-test` |
+| Build Mode / Git State | Tag Format | Moves `:latest`? | Example |
+|---|---|---|---|
+| Clean worktree on exact `v<version>` release tag | `<version>` | Yes | `pgfuseki:0.1.17` |
+| Untagged commit (`main` or feature branch), clean | `<version>-<commit-sha>` | No | `pgfuseki:0.1.17-c43f276` |
+| Uncommitted tracked edits or untracked build inputs | `<version>-<commit-sha>-dirty` | No | `pgfuseki:0.1.17-c43f276-dirty` |
+| `--release` / `-r` flag | `<version>` (forced) | Yes | `pgfuseki:0.1.17` |
+| `--tag dev` | `<version>-<commit-sha>[-dirty]` (forced) | No | `pgfuseki:0.1.17-c43f276` |
+| `--for-tests` / `FOR_TESTS=true` | `<version>-test` | No | `pgfuseki:0.1.17-test` |
 
 `uv run pgfuseki image prune` removes dangling (untagged) local images. Both subcommands support `--dry-run`.
 
@@ -111,7 +114,7 @@ GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into 
 
 1. **Secret Scan** (all triggers) — checks out full git history (`fetch-depth: 0`) and runs Gitleaks across commit
    history.
-2. **Static Checks** (all triggers) — verifies PR version bumps against `origin/main`, syncs the locked `uv` dev
+2. **Static Checks** (all triggers) — verifies `.cz.toml == pyproject.toml` version parity, syncs the locked `uv` dev
    environment (`pyproject.toml`/`uv.lock`), installs checksum-verified Hadolint/Trivy (`ci-tools.env`), and runs
    `pre-commit run --all-files`, `ruff`, `ty`, offline `pytest`, and `trivy config` (`CRITICAL`/`HIGH`).
 3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once via
@@ -134,5 +137,6 @@ in `ci-tools.env`.
 ## Version Management
 
 - Version is tracked in `.cz.toml` (`[tool.commitizen] version`) and mirrored in `pyproject.toml` (`[project] version`).
-- Every PR into `main` bumps the version (at least patch), enforced by CI's `Verify PR Version Bump` step.
-- Releases and `v<version>` git tags are created explicitly on demand—never automatically on merge.
+- Regular PRs into `main` do **not** bump the version; CI enforces `.cz.toml == pyproject.toml` parity.
+- Releases are cut explicitly via `uv run cz bump --changelog --files-only` on a `release/vX.Y.Z` PR, followed by
+  tagging `vX.Y.Z` on `main` and publishing via `.github/workflows/release.yml`.

@@ -29,13 +29,103 @@ def test_resolve_latest_fuseki_version_apache_semver_fallback(monkeypatch: pytes
 def test_compute_image_tag_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     root = common.find_repo_root()
     monkeypatch.setattr(image, "_short_commit_sha", lambda _root: "abc1234")
-    monkeypatch.setattr(image, "read_project_version", lambda _root: "0.1.13")
+    monkeypatch.setattr(image, "read_project_version", lambda _root: "0.1.17")
+    monkeypatch.setattr(image, "_is_clean_worktree", lambda _root: True)
+    monkeypatch.setattr(image, "_has_exact_release_tag", lambda _root, _ver: False)
 
-    assert image.compute_image_tag(root) == "0.1.13-abc1234"
-    assert image.compute_image_tag(root, release=True) == "0.1.13"
-    assert image.compute_image_tag(root, for_tests=True) == "0.1.13-test"
+    assert image.compute_image_tag(root) == "0.1.17-abc1234"
+    assert not image.should_tag_latest(root)
+    assert image.compute_image_tag(root, release=True) == "0.1.17"
+    assert image.should_tag_latest(root, release=True)
+    assert image.compute_image_tag(root, for_tests=True) == "0.1.17-test"
+    assert not image.should_tag_latest(root, for_tests=True)
     assert image.compute_image_tag(root, tag="custom-tag") == "custom-tag"
-    assert image.compute_image_tag(root, tag="dev") == "0.1.13-abc1234"
+    assert not image.should_tag_latest(root, tag="custom-tag")
+    assert image.compute_image_tag(root, tag="dev") == "0.1.17-abc1234"
+    assert not image.should_tag_latest(root, tag="dev")
+
+    # Dirty worktree appends -dirty and does not advance :latest.
+    monkeypatch.setattr(image, "_is_clean_worktree", lambda _root: False)
+    assert image.compute_image_tag(root) == "0.1.17-abc1234-dirty"
+    assert image.compute_image_tag(root, tag="dev") == "0.1.17-abc1234-dirty"
+
+    # Clean exact release tag selects bare `<version>` and advances `:latest`, unless `--tag dev` / `--for-tests`.
+    monkeypatch.setattr(image, "_is_clean_worktree", lambda _root: True)
+    monkeypatch.setattr(image, "_has_exact_release_tag", lambda _root, _ver: True)
+    assert image.compute_image_tag(root) == "0.1.17"
+    assert image.should_tag_latest(root)
+    assert image.compute_image_tag(root, tag="dev") == "0.1.17-abc1234"
+    assert not image.should_tag_latest(root, tag="dev")
+    assert image.compute_image_tag(root, for_tests=True) == "0.1.17-test"
+    assert not image.should_tag_latest(root, for_tests=True)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def test_compute_image_tag_git_state_detection(tmp_path: Path) -> None:
+    """Verify Variant A `<version>` vs `<version>-<sha>[-dirty]` tagging across real git states."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    (repo / "config").mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (repo / "entrypoint.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "config" / "config.ttl").write_text("# cfg\n", encoding="utf-8")
+    (repo / ".cz.toml").write_text('[tool.commitizen]\nversion = "0.1.0"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "chore: initial 0.1.0")
+    sha0 = _git(repo, "rev-parse", "--short", "HEAD")
+
+    # 1. Untagged commit on main (even clean) -> `<version>-<sha>`, does NOT advance `:latest`.
+    assert image.compute_image_tag(repo) == f"0.1.0-{sha0}"
+    assert not image.should_tag_latest(repo)
+
+    # 2. Exact git release tag `v0.1.0` on clean worktree -> bare `0.1.0` and advances `:latest`.
+    _git(repo, "tag", "v0.1.0")
+    assert image.compute_image_tag(repo) == "0.1.0"
+    assert image.should_tag_latest(repo)
+
+    # 3. Untracked non-build file (scratch notes) does not dirty the release tag,
+    #    whereas untracked build inputs (config/) or tracked modifications append `-dirty` and block `:latest`.
+    (repo / "NOTES.md").write_text("scratch\n", encoding="utf-8")
+    assert image.compute_image_tag(repo) == "0.1.0"
+
+    (repo / "config" / "extra.ttl").write_text("# extra\n", encoding="utf-8")
+    assert image.compute_image_tag(repo) == f"0.1.0-{sha0}-dirty"
+    assert not image.should_tag_latest(repo)
+    (repo / "config" / "extra.ttl").unlink()
+
+    (repo / "Dockerfile").write_text("FROM scratch\n# dirty\n", encoding="utf-8")
+    assert image.compute_image_tag(repo) == f"0.1.0-{sha0}-dirty"
+    assert not image.should_tag_latest(repo)
+    _git(repo, "checkout", "--", "Dockerfile")
+    assert image.compute_image_tag(repo) == "0.1.0"
+
+    # 4. Commits ahead of tag `v0.1.0` (on main or a feature branch) -> `<version>-<sha>`, no `:latest`.
+    _git(repo, "checkout", "-b", "feat/123-demo")
+    (repo / "Dockerfile").write_text("FROM scratch\n# feature\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "feat: next change")
+    feat_sha = _git(repo, "rev-parse", "--short", "HEAD")
+    assert image.compute_image_tag(repo) == f"0.1.0-{feat_sha}"
+    assert not image.should_tag_latest(repo)
+
+    # 5. Detached HEAD on release tag `v0.1.0` still gets bare `0.1.0`, unless `--tag dev` is passed.
+    _git(repo, "checkout", "--detach", "v0.1.0")
+    assert image.compute_image_tag(repo) == "0.1.0"
+    assert image.should_tag_latest(repo)
+    assert image.compute_image_tag(repo, tag="dev") == f"0.1.0-{sha0}"
+    assert not image.should_tag_latest(repo, tag="dev")
 
 
 def test_build_image_dry_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -44,12 +134,13 @@ def test_build_image_dry_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Cap
     monkeypatch.delenv("ENGINE", raising=False)
     monkeypatch.delenv("PGFUSEKI_RUNTIME", raising=False)
 
+    # Test/custom builds must NOT clobber `:latest`.
     rc = cli.main(
         [
             "image",
             "build",
             "--tag",
-            "0.1.13-test",
+            "0.1.17-test",
             "--fuseki-version",
             "6.4.0",
             "--dry-run",
@@ -59,8 +150,14 @@ def test_build_image_dry_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Cap
     out = capsys.readouterr().out
     assert "podman build" in out
     assert "FUSEKI_VERSION=6.4.0" in out
-    assert "pgfuseki:0.1.13-test" in out
-    assert "podman tag pgfuseki:0.1.13-test pgfuseki:latest" in out
+    assert "pgfuseki:0.1.17-test" in out
+    assert "pgfuseki:latest" not in out
+
+    # Release builds advance `:latest`.
+    rc_rel = cli.main(["image", "build", "--release", "--fuseki-version", "6.4.0", "--dry-run"])
+    assert rc_rel == 0
+    out_rel = capsys.readouterr().out
+    assert "podman tag pgfuseki:0.1.17 pgfuseki:latest" in out_rel
 
 
 def test_prune_images_respects_runtime_and_removes_dangling(monkeypatch: pytest.MonkeyPatch) -> None:

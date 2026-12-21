@@ -77,27 +77,16 @@ jobs:
           restore-keys: |
             pre-commit-${{ runner.os }}-
 
-      - name: Verify PR Version Bump
-        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
-        env:
-          BASE_REF: ${{ github.base_ref }}
+      - name: Verify Version Metadata Parity
         run: |
-          git fetch --no-tags --depth=1 origin "${BASE_REF}"
           uv run python -c "
-          import os, subprocess, tomllib
+          import tomllib
           from pathlib import Path
-          from packaging.version import Version
 
-          base_ref = os.environ['BASE_REF']
-          base_cz = subprocess.check_output(
-              ['git', 'show', f'origin/{base_ref}:.cz.toml'], text=True
-          )
-          base_ver = Version(tomllib.loads(base_cz)['tool']['commitizen']['version'])
-          cz_ver = Version(tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version'])
-          py_ver = Version(tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])
+          cz_ver = tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version']
+          py_ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
           assert cz_ver == py_ver, f'.cz.toml ({cz_ver}) != pyproject.toml ({py_ver})'
-          assert cz_ver > base_ver, f'PR must bump version above origin/{base_ref} ({base_ver}); got {cz_ver}'
-          print(f'Verified PR version bump: {base_ver} -> {cz_ver}')
+          print(f'Verified version metadata parity: {cz_ver}')
           "
 
       - name: Run Pre-commit Checks
