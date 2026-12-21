@@ -22,12 +22,14 @@ REQUIRED_FILES = [
     "config/shiro.ini",
     "config/log4j2.xml",
     "ci-tools.env",
+    "fuseki-versions.env",
     "pyproject.toml",
     "uv.lock",
     ".cz.toml",
     ".pre-commit-config.yaml",
     ".editorconfig",
     ".github/workflows/ci.yml",
+    ".github/workflows/jena-update-check.yml",
     ".github/workflows/release.yml",
     ".github/dependabot.yml",
     ".github/CODEOWNERS",
@@ -98,8 +100,20 @@ def test_config_files_are_well_formed() -> None:
         ".pre-commit-config.yaml",
         ".github/dependabot.yml",
         ".github/workflows/ci.yml",
+        ".github/workflows/jena-update-check.yml",
         ".github/workflows/release.yml",
         "tests/capabilities.yaml",
     ):
         loaded = yaml.safe_load((ROOT_DIR / rel).read_text(encoding="utf-8"))
         assert isinstance(loaded, dict), f"{rel} did not parse as a YAML mapping"
+
+
+def test_fuseki_versions_env_matches_dockerfile_defaults() -> None:
+    """Pinned FUSEKI_VERSION and SHA-512 checksums must stay identical in fuseki-versions.env and Dockerfile."""
+    from perfectly_good_fuseki.jena import read_pinned_fuseki
+
+    pinned = read_pinned_fuseki(ROOT_DIR)
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert f"ARG FUSEKI_VERSION={pinned.version}" in dockerfile
+    assert f"ARG FUSEKI_SHA512={pinned.fuseki_sha512}" in dockerfile
+    assert f"ARG JENA_CLI_SHA512={pinned.jena_cli_sha512}" in dockerfile

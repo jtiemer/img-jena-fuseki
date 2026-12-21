@@ -1,0 +1,149 @@
+name: Upstream Jena Update Check
+
+on:
+  schedule:
+    # Mondays at 08:00 UTC
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check-jena:
+    name: Check Apache Jena / Fuseki Version & Advisories
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python 3.12 --group dev
+
+      - name: Check Upstream Release & OSV Advisories
+        run: |
+          uv run pgfuseki jena check --json > /tmp/jena-check.json
+          cat /tmp/jena-check.json
+
+      - name: Report & Open/Update Tracking Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          data = json.loads(Path("/tmp/jena-check.json").read_text(encoding="utf-8"))
+          pinned = data["pinned_version"]
+          latest = data.get("latest_version")
+          update_available = bool(data.get("update_available"))
+          advisories = data.get("advisories") or []
+          network_ok = bool(data.get("network_ok"))
+
+          summary_lines = [
+              "### Apache Jena / Fuseki Upstream Check",
+              f"- **Pinned `FUSEKI_VERSION`**: `{pinned}`",
+              f"- **Latest official release**: `{latest or 'unavailable'}`",
+              f"- **Update available**: `{update_available}`",
+              f"- **OSV advisories**: `{len(advisories)}`",
+          ]
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with Path(summary_path).open("a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+
+          if not network_ok:
+              print(f"Network check incomplete: {data.get('error')}")
+              raise SystemExit(1)
+
+          if not update_available and not advisories:
+              print(f"FUSEKI_VERSION {pinned} is up to date with zero OSV advisories.")
+              raise SystemExit(0)
+
+          # Ensure label exists (idempotent).
+          subprocess.run(
+              [
+                  "gh",
+                  "label",
+                  "create",
+                  "upstream-jena",
+                  "--description",
+                  "Automated upstream Apache Jena/Fuseki release or security advisory",
+                  "--color",
+                  "1d76db",
+                  "--force",
+              ],
+              check=False,
+          )
+
+          title_parts = []
+          if advisories:
+              title_parts.append(f"security advisory on {pinned}")
+          if update_available and latest:
+              title_parts.append(f"update {pinned} -> {latest}")
+          title = f"chore(deps): Apache Jena/Fuseki {' + '.join(title_parts)}"
+
+          body_lines = [
+              "Automated weekly check detected an upstream Apache Jena / Fuseki update or security advisory.",
+              "",
+              f"- **Pinned `FUSEKI_VERSION`**: `{pinned}`",
+              f"- **Latest official release**: `{latest}`",
+              f"- **Checked at**: `{data['checked_at']}`",
+          ]
+          if advisories:
+              body_lines.append("")
+              body_lines.append("### Security Advisories (OSV.dev)")
+              for adv in advisories:
+                  label = (adv.get("aliases") or [adv["id"]])[0]
+                  fixed = f" (fixed in `{adv['fixed_version']}`)" if adv.get("fixed_version") else ""
+                  body_lines.append(
+                      f"- **{label}** [{adv.get('severity', 'UNKNOWN')}]{fixed}: {adv.get('summary', '')} — {adv['url']}"
+                  )
+          body_lines.extend(
+              [
+                  "",
+                  "### Remediation",
+                  "```bash",
+                  "uv run pgfuseki jena bump latest",
+                  "uv run pgfuseki image build",
+                  "uv run pytest -m integration -v",
+                  "```",
+              ]
+          )
+          body = "\n".join(body_lines)
+
+          existing = json.loads(
+              subprocess.check_output(
+                  ["gh", "issue", "list", "--label", "upstream-jena", "--state", "open", "--json", "number", "--limit", "1"],
+                  text=True,
+              )
+          )
+          if existing:
+              issue_num = str(existing[0]["number"])
+              subprocess.run(
+                  ["gh", "issue", "edit", issue_num, "--title", title, "--body", body],
+                  check=True,
+              )
+              print(f"Updated existing tracking issue #{issue_num}.")
+          else:
+              subprocess.run(
+                  ["gh", "issue", "create", "--label", "upstream-jena", "--title", title, "--body", body],
+                  check=True,
+              )
+              print("Created new upstream Jena tracking issue.")
+          PY

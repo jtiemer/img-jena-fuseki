@@ -79,9 +79,13 @@ Replace `podman` with `docker` as needed. For local development with the shipped
 ## Build from Source
 
 Development tooling uses [`uv`](https://docs.astral.sh/uv/) and the repo-local Python CLI (`uv run pgfuseki`).
-`pgfuseki image build` tags clean `v<version>` release checkouts as `pgfuseki:<version>` (and updates
-`pgfuseki:latest`), while untagged commits and dirty worktrees are tagged `pgfuseki:<version>-<sha>[-dirty]` without
-overwriting `:latest`. Optional corporate proxy CA certificates go into `certs/` as PEM `.crt` files before building.
+Builds are deterministic by default: `FUSEKI_VERSION` and both Apache SHA-512 checksums are pinned in
+[fuseki-versions.env](fuseki-versions.env) (mirrored in [Dockerfile](Dockerfile), with automatic
+`archive.apache.org` fallback). `pgfuseki image build` tags clean `v<version>` release checkouts as
+`pgfuseki:<version>` (and updates `pgfuseki:latest`), while untagged commits and dirty worktrees are tagged
+`pgfuseki:<version>-<sha>[-dirty]` without overwriting `:latest`. Check or bump the pinned Jena/Fuseki release with
+`uv run pgfuseki jena check` and `uv run pgfuseki jena bump [latest|<x.y.z>]`. Optional corporate proxy CA certificates
+go into `certs/` as PEM `.crt` files before building.
 
 ```bash
 uv sync --group dev

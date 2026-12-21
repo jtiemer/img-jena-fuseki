@@ -17,8 +17,10 @@ RUN mkdir -p /tmp/valid-certs \
     && if [ "$has_certs" -eq 1 ]; then update-ca-certificates; fi \
     && rm -rf /tmp/custom-certs
 
-ARG FUSEKI_VERSION
-ARG JENA_CLI_TOOLS_VERSION
+ARG FUSEKI_VERSION=6.4.0
+ARG JENA_CLI_TOOLS_VERSION=${FUSEKI_VERSION}
+ARG FUSEKI_SHA512=ffa1b2253e956f31f08af0dbd5f1f714b50dd4d1a44a2c8a15f559af74e6eefa76c2a338e95d9ca6f4e915db34838eea6ac6d586ddf5f4ee45b6eb5ade38d2ea
+ARG JENA_CLI_SHA512=3b4a22a755b19dea841ee2b7ab59c62d32bd9a458a2fedbda29911b11cb64ed8c4752627448da738497ad902c0068fb81097bb6cbb8ce7a4509dedc02bfefa90
 ENV FUSEKI_HOME=/fuseki/app \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
@@ -29,26 +31,42 @@ RUN apk upgrade --no-cache \
 # Set default shell option to fail-fast on pipes
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
-# Download, verify SHA-512 checksum, and extract Apache Jena Fuseki
+# Download (with archive.apache.org fallback), verify SHA-512 checksum, and extract Apache Jena Fuseki
 RUN mkdir -p /fuseki \
     && test -n "${FUSEKI_VERSION}" \
     && TARBALL="apache-jena-fuseki-${FUSEKI_VERSION}.tar.gz" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}" -o "/tmp/${TARBALL}" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512" \
-    && EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512") \
+    && BASE_URL="https://downloads.apache.org/jena/binaries" \
+    && if ! curl -fsSL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"; then \
+         BASE_URL="https://archive.apache.org/dist/jena/binaries"; \
+         curl -fsSL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"; \
+       fi \
+    && if [ -n "${FUSEKI_SHA512}" ]; then \
+         EXPECTED_SHA512="${FUSEKI_SHA512}"; \
+       else \
+         curl -fsSL "${BASE_URL}/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512"; \
+         EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512"); \
+       fi \
     && test "${#EXPECTED_SHA512}" -eq 128 \
     && printf '%s  %s\n' "${EXPECTED_SHA512}" "/tmp/${TARBALL}" | sha512sum -c - \
     && tar -xzf "/tmp/${TARBALL}" -C /tmp \
     && mv "/tmp/apache-jena-fuseki-${FUSEKI_VERSION}" "${FUSEKI_HOME}" \
     && rm -f "/tmp/${TARBALL}" "/tmp/${TARBALL}.sha512"
 
-# Download, verify SHA-512 checksum, and extract Apache Jena CLI Tools
+# Download (with archive.apache.org fallback), verify SHA-512 checksum, and extract Apache Jena CLI Tools
 RUN mkdir -p /fuseki/jena-cli \
     && test -n "${JENA_CLI_TOOLS_VERSION}" \
     && TARBALL="apache-jena-${JENA_CLI_TOOLS_VERSION}.tar.gz" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}" -o "/tmp/${TARBALL}" \
-    && curl -fsSL "https://downloads.apache.org/jena/binaries/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512" \
-    && EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512") \
+    && BASE_URL="https://downloads.apache.org/jena/binaries" \
+    && if ! curl -fsSL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"; then \
+         BASE_URL="https://archive.apache.org/dist/jena/binaries"; \
+         curl -fsSL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"; \
+       fi \
+    && if [ -n "${JENA_CLI_SHA512}" ]; then \
+         EXPECTED_SHA512="${JENA_CLI_SHA512}"; \
+       else \
+         curl -fsSL "${BASE_URL}/${TARBALL}.sha512" -o "/tmp/${TARBALL}.sha512"; \
+         EXPECTED_SHA512=$(awk '{print $1}' "/tmp/${TARBALL}.sha512"); \
+       fi \
     && test "${#EXPECTED_SHA512}" -eq 128 \
     && printf '%s  %s\n' "${EXPECTED_SHA512}" "/tmp/${TARBALL}" | sha512sum -c - \
     && tar -xzf "/tmp/${TARBALL}" -C /tmp \

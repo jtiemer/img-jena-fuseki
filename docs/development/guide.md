@@ -29,6 +29,8 @@ Development commands are consolidated in a repo-local Python CLI invoked via `uv
 uv run pgfuseki version --json
 uv run pgfuseki ping --port 3030 --wait 30
 uv run pgfuseki auth hash-password --user admin --roles admin
+uv run pgfuseki jena check
+uv run pgfuseki jena bump latest
 uv run pgfuseki image build
 uv run pgfuseki dev create
 uv run pgfuseki dev status --json
@@ -37,9 +39,11 @@ uv run pgfuseki data compact
 
 ## Build & Prune Image
 
-`uv run pgfuseki image build` resolves the latest stable Fuseki version from Maven Central (with Apache mirror
-fallback), detects the container engine (`podman` preferred, `docker` fallback, overridable via `--runtime`,
-`PGFUSEKI_RUNTIME`, or `ENGINE`), and tags the image automatically from git state:
+`uv run pgfuseki image build` uses the pinned `FUSEKI_VERSION` and SHA-512 checksums from `fuseki-versions.env`
+(mirrored as `Dockerfile` `ARG` defaults; Apache Jena CLI tools are released in lockstep with Fuseki and
+automatically fall back to `archive.apache.org` if rotated off `downloads.apache.org`), detects the container engine
+(`podman` preferred, `docker` fallback, overridable via `--runtime`, `PGFUSEKI_RUNTIME`, or `ENGINE`), and tags the
+image automatically from git state:
 
 | Build Mode / Git State | Tag Format | Moves `:latest`? | Example |
 |---|---|---|---|
@@ -52,7 +56,23 @@ fallback), detects the container engine (`podman` preferred, `docker` fallback, 
 
 `uv run pgfuseki image prune` removes dangling (untagged) local images. Both subcommands support `--dry-run`.
 
-Configuration: `.env.build` sets optional `FUSEKI_VERSION`, `JENA_CLI_TOOLS_VERSION`, and `IMAGE_NAME`.
+Configuration: `.env.build` sets optional one-off `FUSEKI_VERSION` and `IMAGE_NAME` overrides.
+
+## Pinned Jena / Fuseki Updates & Advisories
+
+- `fuseki-versions.env` pins `FUSEKI_VERSION`, `FUSEKI_SHA512`, and `JENA_CLI_SHA512` (mirrored in `Dockerfile` and
+  verified by `tests/test_smoke.py`).
+- `uv run pgfuseki jena check [--json]` compares the pinned release against Maven Central / Apache and queries
+  [OSV.dev](https://osv.dev) (`org.apache.jena:jena-fuseki-server`, `jena-core`, `jena-arq`) for security advisories;
+  fails gracefully when offline or slow.
+- `uv run pgfuseki jena bump [latest|<x.y.z>] [--dry-run]` verifies official tarballs and SHA-512 digests on
+  `downloads.apache.org` (falling back to `archive.apache.org`) and updates `fuseki-versions.env` and `Dockerfile`
+  atomically.
+- Interactive CLI runs read a 24h local cache (`~/.cache/pgfuseki/jena-status.json`) and print a concise `stderr`
+  notice if an update or advisory is known, refreshing stale caches asynchronously without blocking (opt out with
+  `PGFUSEKI_NO_UPDATE_CHECK=1`; automatically disabled in CI and non-TTY/`--json` output).
+- `.github/workflows/jena-update-check.yml` runs weekly (and on `workflow_dispatch`) to open or update an
+  `upstream-jena` tracking issue whenever a newer Jena/Fuseki release or OSV advisory is detected.
 
 ## Run Dev Container
 

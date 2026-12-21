@@ -216,3 +216,46 @@ def test_resolve_latest_fuseki_version_fails_closed_when_all_sources_unavailable
     with pytest.raises(SystemExit) as excinfo:
         image.resolve_latest_fuseki_version()
     assert excinfo.value.code == 1
+
+
+def test_build_image_uses_pinned_fuseki_version_and_checksums_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sha_f = "1" * 128
+    sha_c = "2" * 128
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.17"\n', encoding="utf-8")
+    (tmp_path / "fuseki-versions.env").write_text(
+        f"FUSEKI_VERSION=6.4.0\nFUSEKI_SHA512={sha_f}\nJENA_CLI_SHA512={sha_c}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("FUSEKI_VERSION", raising=False)
+    monkeypatch.delenv("JENA_CLI_TOOLS_VERSION", raising=False)
+    monkeypatch.delenv("FUSEKI_SHA512", raising=False)
+    monkeypatch.delenv("JENA_CLI_SHA512", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(
+        image,
+        "resolve_latest_fuseki_version",
+        lambda: (_ for _ in ()).throw(AssertionError("pinned build must not hit network")),
+    )
+
+    recorded: list[list[str]] = []
+    monkeypatch.setattr(
+        image,
+        "run_cmd",
+        lambda cmd, **kw: recorded.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+
+    image.build_image(repo_root=tmp_path, tag="pinned-test", runtime="docker")
+    assert "FUSEKI_VERSION=6.4.0" in recorded[0]
+    assert f"FUSEKI_SHA512={sha_f}" in recorded[0]
+    assert f"JENA_CLI_SHA512={sha_c}" in recorded[0]
+
+    # Overriding FUSEKI_VERSION to an unpinned version clears SHA-512 build-args so Dockerfile fetches matching .sha512.
+    recorded.clear()
+    image.build_image(repo_root=tmp_path, tag="override-test", fuseki_version="6.3.0", runtime="docker")
+    assert "FUSEKI_VERSION=6.3.0" in recorded[0]
+    assert "FUSEKI_SHA512=" in recorded[0]
+    assert "JENA_CLI_SHA512=" in recorded[0]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import sys
@@ -33,6 +34,7 @@ from perfectly_good_fuseki.dev import (
 )
 from perfectly_good_fuseki.http_client import ping_fuseki, wait_for_healthy
 from perfectly_good_fuseki.image import build_image, prune_images, resolve_latest_fuseki_version
+from perfectly_good_fuseki.jena import bump_fuseki_version, check_jena_status, maybe_notify_update
 from perfectly_good_fuseki.style import status_badge
 from perfectly_good_fuseki.version import format_version, get_version_info
 
@@ -170,6 +172,63 @@ def _cmd_data_load(args: argparse.Namespace) -> int:
 
 def _cmd_data_compact(args: argparse.Namespace) -> int:
     return data_compact(dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_jena_check(args: argparse.Namespace) -> int:
+    repo_root = find_repo_root()
+    result = check_jena_status(repo_root, timeout=args.timeout, write_cache=True)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+        return 0
+
+    print(f"Pinned FUSEKI_VERSION: {result.pinned_version}")
+    if result.latest_version:
+        state = "update available" if result.update_available else "up to date"
+        print(f"Latest official release: {result.latest_version} ({state})")
+    else:
+        print("Latest official release: unavailable (offline or slow network)")
+
+    if result.advisories:
+        print(f"Security advisories ({len(result.advisories)}):")
+        for adv in result.advisories:
+            label = adv.aliases[0] if adv.aliases else adv.id
+            fixed = f", fixed in {adv.fixed_version}" if adv.fixed_version else ""
+            print(f"  - {label} [{adv.severity}{fixed}]: {adv.summary} ({adv.url})")
+    elif result.network_ok:
+        print("Security advisories: none reported by OSV.dev")
+
+    if result.error:
+        print(f"Note: {result.error}", file=sys.stderr)
+    elif result.update_available:
+        print(f"Run `uv run pgfuseki jena bump latest` to update to {result.latest_version}.")
+    return 0
+
+
+def _cmd_jena_bump(args: argparse.Namespace) -> int:
+    repo_root = find_repo_root()
+    new_pin, source_url, advisories = bump_fuseki_version(
+        repo_root,
+        target=args.target,
+        dry_run=args.dry_run,
+        timeout=args.timeout,
+    )
+    prefix = "[dry-run] " if args.dry_run else ""
+    print(f"{prefix}Pinned FUSEKI_VERSION={new_pin.version} (verified via {source_url})")
+    print(f"{prefix}FUSEKI_SHA512={new_pin.fuseki_sha512}")
+    print(f"{prefix}JENA_CLI_SHA512={new_pin.jena_cli_sha512}")
+    if advisories:
+        ids = ", ".join((a.aliases[0] if a.aliases else a.id) for a in advisories)
+        print(f"Warning: OSV.dev reports security advisories for {new_pin.version}: {ids}", file=sys.stderr)
+    return 0
+
+
+def _cmd_jena_refresh_cache(args: argparse.Namespace) -> int:
+    try:
+        repo_root = find_repo_root()
+    except SystemExit:
+        return 0
+    check_jena_status(repo_root, timeout=args.timeout, write_cache=True)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -328,6 +387,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcompact.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     p_dcompact.set_defaults(handler=_cmd_data_compact)
 
+    # jena (pinned FUSEKI_VERSION check & bump)
+    p_jena = subparsers.add_parser("jena", help="Check and bump pinned Apache Jena / Fuseki version and checksums.")
+    jena_sub = p_jena.add_subparsers(dest="jena_command")
+
+    p_jcheck = jena_sub.add_parser("check", help="Compare pinned FUSEKI_VERSION against upstream and OSV advisories.")
+    p_jcheck.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_jcheck.add_argument("--timeout", type=float, default=8.0, help="Per-request network timeout in seconds.")
+    p_jcheck.set_defaults(handler=_cmd_jena_check)
+
+    p_jbump = jena_sub.add_parser(
+        "bump",
+        help="Verify and pin a newer or specific official Apache Jena/Fuseki release (`latest` or `X.Y.Z`).",
+    )
+    p_jbump.add_argument("target", nargs="?", default="latest", help="Target version: 'latest' or 'X.Y.Z'.")
+    p_jbump.add_argument("--dry-run", action="store_true", help="Verify upstream release without modifying repo files.")
+    p_jbump.add_argument("--timeout", type=float, default=15.0, help="Per-request network timeout in seconds.")
+    p_jbump.set_defaults(handler=_cmd_jena_bump)
+
+    p_jrefresh = jena_sub.add_parser("_refresh-cache", help=argparse.SUPPRESS)
+    p_jrefresh.add_argument("--timeout", type=float, default=5.0)
+    p_jrefresh.set_defaults(handler=_cmd_jena_refresh_cache)
+
     return parser
 
 
@@ -339,7 +420,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if handler is None:
         parser.print_help()
         return 0
-    return int(handler(args))
+    rc = int(handler(args))
+    if args.command != "jena" and not getattr(args, "json", False):
+        with contextlib.suppress(SystemExit):
+            maybe_notify_update(find_repo_root())
+    return rc
 
 
 if __name__ == "__main__":

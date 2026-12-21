@@ -18,7 +18,9 @@ respectable, fully accounted-for arrangement.
 
 1. Optionally installs any valid PEM corporate CA certificates from `certs/` into the Stage 1 OS trust store and the
    custom JRE `cacerts`.
-2. Downloads and extracts Apache Jena Fuseki and Jena CLI tools.
+2. Downloads and extracts the pinned Apache Jena Fuseki and Jena CLI tools (`fuseki-versions.env` / `Dockerfile`
+   defaults, downloading from `downloads.apache.org` with automatic `archive.apache.org` fallback and verifying
+   against repo-pinned SHA-512 checksums).
 3. Prunes Windows scripts (`*.bat`, `*.cmd`) and other superfluous plumage.
 4. Runs `jdeps` against all JARs to identify required JDK modules, then `jlink` to assemble a minimal custom JRE
    (`/custom-jre`) with `--strip-debug`, `--no-man-pages`, `--no-header-files`, `--compress=2`.
