@@ -10,6 +10,7 @@ from pathlib import Path
 
 from perfectly_good_fuseki import __version__
 from perfectly_good_fuseki.common import DEFAULT_IMAGE_NAME
+from perfectly_good_fuseki.style import bold, cyan, dim, green, yellow
 
 _GIT_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<commit>[0-9a-fA-F]+)$")
 
@@ -172,25 +173,28 @@ def get_version_info(repo_root: Path | None = None, *, image_name: str = DEFAULT
 
 def format_version(info: VersionInfo) -> str:
     """Format `VersionInfo` into a streamlined, Variant A multi-line summary."""
-    state_kind = "release" if info.is_release else "unreleased"
-    worktree = "dirty worktree" if info.dirty else "clean worktree"
+    state_kind = green("release") if info.is_release else yellow("unreleased")
+    worktree = yellow("dirty worktree") if info.dirty else green("clean worktree")
 
     lines = [
-        f"pgfuseki {info.image_tag}",
-        f"  Image tag:  {info.image_ref} ({state_kind}; {worktree})",
+        f"{bold('pgfuseki')} {cyan(info.image_tag)}",
+        f"  {dim('Image tag:')}  {cyan(info.image_ref)} ({state_kind}; {worktree})",
     ]
     if info.commit:
-        ts = f" ({info.commit_timestamp})" if info.commit_timestamp else ""
-        lines.append(f"  Commit:     {info.commit}{ts}")
+        ts = f" {dim(f'({info.commit_timestamp})')}" if info.commit_timestamp else ""
+        lines.append(f"  {dim('Commit:')}     {cyan(info.commit)}{ts}")
 
     if info.release_tag is not None and info.commits_since_release is not None:
-        rel_sha = f" ({info.release_commit})" if info.release_commit else ""
+        rel_sha = f" {dim(f'({info.release_commit})')}" if info.release_commit else ""
         if info.commits_since_release == 0:
-            lines.append(f"  Release:    at {info.release_tag}{rel_sha} (0 commits ahead)")
+            lines.append(
+                f"  {dim('Release:')}    {green(f'at {info.release_tag}')}{rel_sha} {dim('(0 commits ahead)')}"
+            )
         else:
             unit = "commit" if info.commits_since_release == 1 else "commits"
-            lines.append(f"  Release:    {info.commits_since_release} {unit} ahead of {info.release_tag}{rel_sha}")
+            distance = yellow(f"{info.commits_since_release} {unit}")
+            lines.append(f"  {dim('Release:')}    {distance} ahead of {cyan(info.release_tag)}{rel_sha}")
     else:
-        lines.append("  Release:    no release tags yet")
+        lines.append(f"  {dim('Release:')}    {dim('no release tags yet')}")
 
     return "\n".join(lines)

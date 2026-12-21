@@ -11,6 +11,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NoReturn
 
+from perfectly_good_fuseki.style import red
+
 DEFAULT_IMAGE_NAME = "pgfuseki"
 DEFAULT_CONTAINER_NAME = "fuseki"
 DEFAULT_HOST = "127.0.0.1"
@@ -20,7 +22,7 @@ DEFAULT_HEALTH_ENDPOINT = "/$/ping"
 
 def die(msg: str, code: int = 1) -> NoReturn:
     """Print an error message to stderr and exit."""
-    print(f"error: {msg}", file=sys.stderr)
+    print(f"{red('error:', stream=sys.stderr)} {msg}", file=sys.stderr)
     sys.exit(code)
 
 

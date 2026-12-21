@@ -22,6 +22,7 @@ from perfectly_good_fuseki.jena import (
     _semver_key,
     read_pinned_fuseki,
 )
+from perfectly_good_fuseki.style import cyan, dim, green
 from perfectly_good_fuseki.version import (
     has_exact_release_tag,
     is_clean_worktree,
@@ -181,16 +182,16 @@ def build_image(
     tag_latest_cmd = [rt, "tag", full_ref, f"{eff_image}:latest"]
 
     if dry_run:
-        print(f"[dry-run] {format_cmd(build_cmd)}")
+        print(f"{dim('[dry-run]')} {format_cmd(build_cmd)}")
         if move_latest:
-            print(f"[dry-run] {format_cmd(tag_latest_cmd)}")
+            print(f"{dim('[dry-run]')} {format_cmd(tag_latest_cmd)}")
         return full_ref
 
-    print(f"Using container engine: {rt}")
-    print(f"Building image: {full_ref} (Fuseki {eff_fuseki_ver})")
+    print(f"Using container engine: {cyan(rt)}")
+    print(f"Building image: {cyan(full_ref)} {dim(f'(Fuseki {eff_fuseki_ver})')}")
     run_cmd(build_cmd)
     if move_latest:
-        print(f"Tagging image: {eff_image}:latest")
+        print(f"Tagging image: {cyan(f'{eff_image}:latest')}")
         run_cmd(tag_latest_cmd)
     return full_ref
 
@@ -208,12 +209,12 @@ def prune_images(*, runtime: str | None = None, dry_run: bool = False) -> int:
     for image_id in image_ids:
         cmd = [rt, "rmi", image_id]
         if dry_run:
-            print(f"[dry-run] {format_cmd(cmd)}")
+            print(f"{dim('[dry-run]')} {format_cmd(cmd)}")
             removed += 1
             continue
-        print(f"[Prune] Removing dangling image: {image_id}")
+        print(f"{dim('[Prune]')} Removing dangling image: {cyan(image_id)}")
         rm_res = run_cmd(cmd, capture=True, check=False)
         if rm_res.returncode == 0:
             removed += 1
-    print(f"[Prune] Pruning complete. Cleaned up {removed} untagged image(s).")
+    print(f"{green('[Prune]')} Pruning complete. Cleaned up {removed} untagged image(s).")
     return removed

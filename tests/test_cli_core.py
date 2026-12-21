@@ -147,6 +147,58 @@ def test_detect_pgf_alias_collision(tmp_path: Path) -> None:
     assert f"external 'pgf' found at {ext_pgf}" in help_text
 
 
+def test_detect_pgf_alias_does_not_self_collide_when_venv_python_is_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: symlinked `.venv/bin/python -> /usr/bin/python` must not cause `.venv/bin/pgf` to flag itself."""
+    sys_bin = tmp_path / "sys_bin"
+    venv_bin = tmp_path / ".venv" / "bin"
+    sys_bin.mkdir(parents=True)
+    venv_bin.mkdir(parents=True)
+
+    real_py = sys_bin / "python3"
+    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    real_py.chmod(real_py.stat().st_mode | stat.S_IXUSR)
+    venv_py = venv_bin / "python"
+    venv_py.symlink_to(real_py)
+
+    venv_pgf = venv_bin / "pgf"
+    venv_pgf.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_pgf.chmod(venv_pgf.stat().st_mode | stat.S_IXUSR)
+
+    monkeypatch.setattr("sys.executable", str(venv_py))
+    monkeypatch.setattr("sys.argv", [str(venv_pgf), "help"])
+    path_env = os.pathsep.join([str(venv_bin), str(sys_bin)])
+    assert cli.detect_pgf_alias_collision(path_env=path_env) is None
+
+
+def test_cli_color_honors_force_color_and_no_color(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    colored_help = cli.format_overview_help(collision=None)
+    colored_ver = version.format_version(
+        version.VersionInfo(
+            version="0.1.17",
+            image_tag="0.1.17-abc1234",
+            image_ref="pgfuseki:0.1.17-abc1234",
+            commit="abc1234",
+            commit_timestamp="2026-12-21T19:00:00+01:00",
+            release_tag="v0.1.10",
+            release_commit="0896dfb",
+            commits_since_release=5,
+        )
+    )
+    assert "\033[" in colored_help
+    assert "\033[" in colored_ver
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert "\033[" not in cli.format_overview_help(collision=None)
+    assert "\033[" not in version.format_version(
+        version.VersionInfo(version="0.1.17", image_tag="0.1.17", image_ref="pgfuseki:0.1.17", is_release=True)
+    )
+
+
 def _git_cmd(cwd: Path, *args: str) -> str:
     res = subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
     return res.stdout.strip()
