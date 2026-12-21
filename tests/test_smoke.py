@@ -188,5 +188,7 @@ def test_release_workflow_enforces_immutable_multiarch_ghcr_publish_and_least_pr
         "attestations": "write",
     }
     assert "docker buildx imagetools create" in raw
+    assert "docker buildx imagetools inspect --format '{{.Manifest.Digest}}'" in raw
+    assert "index .RepoDigests 0" not in raw
     assert "actions/attest-build-provenance@" in raw
     assert "docker/login-action@" in raw
