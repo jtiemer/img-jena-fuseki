@@ -16,8 +16,9 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 | Area | Capability | Status | Issue(s) |
 |---|---|---|---|
-| **Build & Runtime** | Multi-stage `alpine:3.25` + custom minimal JRE (`jlink`/`jdeps`, ~167 MB) | Done | — |
-| | SHA-512 verified Apache Jena/Fuseki downloads over HTTPS | Done | — |
+| **Build & Runtime** | Multi-stage `alpine:3.25` + custom minimal JRE (`jlink`/`jdeps`, ~171 MB) | Done | — |
+| | Deterministic pinned `FUSEKI_VERSION` + SHA-512 checksums (`archive.apache.org` fallback) | Done | `#66`, `#103` |
+| | Weekly upstream Jena/Fuseki release & OSV.dev advisory monitoring (`pgfuseki jena check\|bump`) | Done | `#103` |
 | | Optional corporate CA injection (Stage 1 OS, custom JRE `cacerts`, Stage 2 OS) | Done | — |
 | | Hardened non-root runtime (`UID/GID 10001:10001`, `--read-only`, `tmpfs`) | Done | — |
 | | Container-aware JVM memory defaults, `HEALTHCHECK`, OCI labels, digest pinning | Next | `#71` |
@@ -69,7 +70,6 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 - **Enterprise Identity (`#29`)**: Azure AD / Entra ID OIDC or SAML integration in Shiro.
 - **Backup Lifecycle & Offsite Storage (`#33`, `#34`)**: Retention pruning and stream-compressed cloud uploads.
 - **Supply-Chain Provenance (`#15`)**: CycloneDX/SPDX SBOM generation and Cosign signing/attestation.
-- **Documentation Reconciliation (`#75`, `#76`)**: Final audit of CLI examples and doc alignment across guides.
 - **Dataset & Lucene Scaffolding**: Guided generation of custom `config.ttl` Lucene analyzers, predicates, and
   multi-dataset definitions from a target ontology.
 

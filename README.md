@@ -70,11 +70,12 @@ podman run -d \
   -p 3030:3030 \
   -v fuseki-data:/fuseki/data \
   -v /path/to/custom/config:/fuseki/config:ro \
-  pgfuseki:latest
+  pgfuseki:<tag>
 ```
 
-Replace `podman` with `docker` as needed. For local development with the shipped default credentials, pass
-`-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `uv run pgfuseki dev create` below).
+Replace `podman` with `docker` and `<tag>` with your built or released image tag (e.g., `0.1.17` / `latest` for a
+tagged release, or the `0.1.17-<sha>` tag produced by a local dev build). For local development with the shipped
+default credentials, pass `-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `uv run pgfuseki dev create` below).
 
 ## Build from Source
 

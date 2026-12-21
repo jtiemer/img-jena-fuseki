@@ -16,12 +16,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
     `/$/ping` health gate, state-preserving upgrade, and `--json` output (#89).
   - `pgfuseki data query|load|compact` lock-safe offline TDB2 wrappers (#89).
   - `pgfuseki auth hash-password`, `pgfuseki ping`, and `pgfuseki version [--json]` (#87).
+  - `pgfuseki jena check [--json]` and `pgfuseki jena bump [latest|<x.y.z>]` for pinned Apache Jena/Fuseki
+    version management, OSV.dev security advisory checks, and non-blocking 24h cached TTY update notices (#103).
+- Pinned `FUSEKI_VERSION` and official Apache SHA-512 checksums in `fuseki-versions.env` (mirrored as `Dockerfile`
+  `ARG` defaults with automatic `archive.apache.org` fallback) and weekly `.github/workflows/jena-update-check.yml`
+  monitoring (#103).
 - Pure `pytest` offline smoke suite (`tests/test_smoke.py`) and ephemeral container integration suite
   (`tests/test_integration.py`) covering OCI contract, RBAC, fail-closed auth, RDF/Lucene/GSP/SHACL,
   persistence, offline Jena CLI, and `ConsoleJson` exceptions with capability coverage reporting
-  (`tests/capabilities.yaml` -> `$GITHUB_STEP_SUMMARY`) (#90).
+  (`tests/capabilities.yaml` -> `$GITHUB_STEP_SUMMARY`) (#90, #99).
 - Full-history Gitleaks CI job, SHA-pinned GitHub Actions, manual `.github/workflows/release.yml`,
-  Dependabot grouped PRs, `uv`/`ruff`/`ty` tooling, and PR version-bump enforcement (#77, #86).
+  Dependabot grouped PRs, `uv`/`ruff`/`ty` tooling, and `.cz.toml == pyproject.toml` version parity checks (#77, #86, #101).
 
 ### Changed
 
@@ -33,6 +38,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Gated heavy CI image build, Trivy image scan, and integration tests to post-merge `push` on `main`
   and manual `workflow_dispatch` to avoid redundant PR builds and preserve build-once artifacts (#86).
 - Moved `ROADMAP.md` to `docs/ROADMAP.md` and standardized `CHANGELOG.md` (#94).
+- Aligned versioning and image tagging with standard SemVer + git-tag provenance: versions bump only on explicit
+  releases (`cz bump --changelog`), `pgfuseki image build` tags clean `v<version>` checkouts as `<version>` (+ `:latest`),
+  and untagged or dirty builds receive `<version>-<sha>[-dirty]` without overwriting `:latest` (#101).
+- Hardened unit and integration test suites (fixture-isolated seeding, `--read-only` write-denial verification,
+  SKOS/negative Lucene checks, GSP `DELETE`, expanded Shiro RBAC and partial default-credential override tests, and
+  constant-time `hmac.compare_digest` in Shiro hash verification) (#99).
 
 ### Fixed
 
@@ -50,6 +61,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   fail-closed startup guard requiring explicit `ALLOW_DEFAULT_CREDENTIALS=true` for shipped dev hashes (#68).
 - Fixed `ConsoleJson` in `config/log4j2.xml` (`alwaysWriteExceptions="false"` +
   `"exception":"%enc{%throwable}{JSON}"`) so multiline Java stack traces remain valid single-line JSON (#70).
+- Fixed `docs/operations/runbook.md` Lucene verification steps to insert and query indexed `rdfs:label` (#75, #99).
+- Qualified `Dockerfile` base image references (`docker.io/library/...`) for Podman compatibility without a
+  permissive `registries.conf` short-name table (#105).
 
 ### Removed
 
