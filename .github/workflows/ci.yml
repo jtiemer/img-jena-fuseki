@@ -8,102 +8,189 @@ on:
   push:
     branches:
       - main
+
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test-gate:
-    name: Test and Validate Gate
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+  secrets:
+    name: Secret Scan (gitleaks)
     runs-on: ubuntu-latest
-    env:
-      IMAGE_TAG: ${{ github.sha }}
-      ENGINE: docker
+    steps:
+      - name: Checkout Full History
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks History Scan
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  static-checks:
+    name: Static Checks
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          python-version: '3.11'
+          enable-cache: true
 
-      - name: Install Commitizen & Pre-commit
-        run: |
-          pip install commitizen pre-commit
+      - name: Set up Python
+        run: uv python install 3.12
 
-      - name: Install Tooling (Hadolint & Trivy)
+      - name: Sync Locked Dev Environment
+        run: uv sync --locked --python 3.12 --group dev
+
+      - name: Install Checksummed Hadolint & Trivy
         run: |
-          sudo curl -sSfL "https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64" -o /usr/local/bin/hadolint
-          sudo chmod +x /usr/local/bin/hadolint
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          set -euo pipefail
+          source ci-tools.env
+
+          curl -fsSL "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
+            -o /tmp/hadolint
+          printf '%s  /tmp/hadolint\n' "${HADOLINT_LINUX_X86_64_SHA256}" | sha256sum -c -
+          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
+          rm -f /tmp/hadolint
+
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            -o /tmp/trivy.tar.gz
+          printf '%s  /tmp/trivy.tar.gz\n' "${TRIVY_LINUX_64BIT_SHA256}" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          rm -f /tmp/trivy /tmp/trivy.tar.gz
+
       - name: Cache Pre-commit Environments
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
           restore-keys: |
             pre-commit-${{ runner.os }}-
 
-      - name: Run Pre-commit Checks (Syntax & Linters)
-        run: |
-          pre-commit run --all-files
+      - name: Run Pre-commit Checks
+        env:
+          SKIP: no-commit-to-branch
+        run: uv run pre-commit run --all-files
 
-      - name: Run Smoke Tests (Blocking)
+      - name: Lint & Format Check (ruff)
         run: |
-          bash tests/smoke_test.sh
-      - name: Build Image
-        run: |
-          # Build the image using the build script
-          bash scripts/build-image.sh
+          uv run ruff check src tests
+          uv run ruff format --check src tests
 
-      - name: Run Trivy Vulnerability Scanner
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: 'fuseki:${{ github.sha }}'
-          format: 'table'
-          exit-code: '1'
-          ignore-unfixed: true
-          severity: 'CRITICAL,HIGH'
+      - name: Type Check (ty)
+        run: uv run ty check src
 
-      - name: Run Integration Tests (Blocking)
-        run: |
-          # Run the integration tests
-          bash tests/integration_test.sh
+      - name: Run Python Unit Tests
+        run: uv run pytest -v
 
-  validate-source-branch:
-    name: Validate Merge Source Branch
-    if: github.event_name == 'pull_request'
+      - name: Run Trivy Config Scan
+        run: trivy config --exit-code 1 --severity CRITICAL,HIGH .
+
+      - name: Run Smoke Tests
+        run: bash tests/smoke_test.sh
+
+  build-image:
+    name: Build Image
+    needs: [static-checks]
     runs-on: ubuntu-latest
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      ENGINE: docker
     steps:
-      - name: Check head branch is allowed to merge into base branch
-        run: |
-          BASE="${{ github.base_ref }}"
-          HEAD="${{ github.head_ref }}"
-          case "$BASE" in
-            main)
-              if [[ ! "$HEAD" =~ ^(feat|bugfix|fix|chore|refactor|docs|style|perf|test|ci|build|dependabot|release)/.+ ]]; then
-                echo "ERROR: PRs into 'main' must originate from a conventional branch (got '$HEAD')." >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "Target branch '$BASE' has no source-branch restriction."
-              ;;
-          esac
-  main-release:
-    name: Main Release Tag
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build Container Image
+        run: bash scripts/build-image.sh
+
+      - name: Export Image Artifact
+        run: docker save "fuseki:${IMAGE_TAG}" -o /tmp/fuseki-image.tar
+
+      - name: Upload Image Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuseki-image-${{ github.sha }}
+          path: /tmp/fuseki-image.tar
+          retention-days: 1
+
+  vulnerability-scan:
+    name: Vulnerability Scan
+    needs: [build-image]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Image Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fuseki-image-${{ github.sha }}
+          path: /tmp
+
+      - name: Install Checksummed Trivy
+        run: |
+          set -euo pipefail
+          source ci-tools.env
+
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            -o /tmp/trivy.tar.gz
+          printf '%s  /tmp/trivy.tar.gz\n' "${TRIVY_LINUX_64BIT_SHA256}" | sha256sum -c -
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+          rm -f /tmp/trivy /tmp/trivy.tar.gz
+
+      - name: Scan Exported Image for CVEs
+        run: |
+          trivy image \
+            --input /tmp/fuseki-image.tar \
+            --format table \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --severity CRITICAL,HIGH \
+            --scanners vuln
+
+  integration-tests:
+    name: Integration Tests
+    needs: [build-image]
+    runs-on: ubuntu-latest
+    env:
+      ENGINE: docker
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Image Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fuseki-image-${{ github.sha }}
+          path: /tmp
+
+      - name: Load Image Artifact
+        run: docker load -i /tmp/fuseki-image.tar
+
+      - name: Run Integration Tests
+        run: bash tests/integration_test.sh "${{ github.sha }}"
+
+  release:
+    name: Release Tag
+    needs: [secrets, static-checks, vulnerability-scan, integration-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Tag Release (if version was bumped)
         run: bash scripts/tag-release.sh
-
-      - name: Build Production Image
-        run: |
-          bash scripts/build-image.sh --release

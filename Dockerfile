@@ -82,7 +82,7 @@ RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk add --no-cache ca-certificates tzdata bash curl
 
 # Create non-privileged user and group with explicit UID/GID
-RUN addgroup -g 101 -S fuseki && adduser -u 100 -S -G fuseki -h /fuseki -s /sbin/nologin fuseki
+RUN addgroup -g 10001 fuseki && adduser -u 10001 -D -H -G fuseki -h /fuseki -s /sbin/nologin fuseki
 
 # Create folders and set ownership
 RUN mkdir -p /fuseki/config /fuseki/data /fuseki/run /fuseki/app \
@@ -112,6 +112,6 @@ EXPOSE 3030
 VOLUME ["/fuseki/data"]
 
 # Run container as non-privileged user
-USER 100
+USER 10001:10001
 
 ENTRYPOINT ["/entrypoint.sh"]

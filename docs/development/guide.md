@@ -6,9 +6,9 @@ Guidelines for developing and contributing to this repository.
 
 - **Simplicity**: Follow UNIX and container conventions. Keep scripts minimal and composable.
 - **Immutability**: Static software in the image. Customization at runtime via env vars or config mounts.
-- **Pinning**: Explicitly pin base image tags, software versions, and tool revisions.
+- **Pinning**: Explicitly pin base image tags, software versions, and tool revisions—nothing left unfastened.
 - **Security**: Never commit credentials or secrets.
-- **Style**: Concise, evidence-based, emoji-free technical writing.
+- **Style**: Concise, evidence-based, emoji-free technical writing, delivered with a straight face.
 
 ## Project Structure
 
@@ -16,7 +16,7 @@ Guidelines for developing and contributing to this repository.
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `scripts/` | Build (`build-image.sh`), container lifecycle (`manage-container.sh`), image cleanup (`prune-images.sh`), release tagging (`tag-release.sh`) |
-| `scripts/hooks/` | Pre-push hooks: `reject-protected-branch-push.sh`, `enforce-version-bump.sh` |
+| `scripts/hooks/` | Pre-push hook: `reject-protected-branch-push.sh` |
 | `pipelines/` | Data backup (`backup.sh`) and restore (`restore.sh`) |
 | `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`) |
 | `docs/` | Architecture overview, development guide, operations guide, runbook |
@@ -74,58 +74,51 @@ pre-commit install --hook-type commit-msg
 pre-commit install --hook-type pre-push
 ```
 
-### Blocking hooks
+### Hooks
 
-| Hook | Scope |
-|---|---|
-| `trailing-whitespace`, `end-of-file-fixer`, `check-merge-conflict`, `check-xml`, `check-executables-have-shebangs` | General formatting |
-| `branch-check` | Branch naming convention enforcement |
-| `shellcheck` | Shell script linting |
-| `shfmt` | Shell script formatting (`-i 2 -ci`) |
-| `hadolint` | Dockerfile linting |
-| `gitleaks` | Secret detection |
-| `commitizen` | Conventional Commits message validation (commit-msg stage) |
-| `local-trivy-config` | Trivy IaC config scan (when `trivy` is on PATH) |
-| `reject-protected-branch-push` | Blocks direct pushes to `dev`/`main` (pre-push stage) |
-| `enforce-version-bump` | Requires version bump before merge (pre-push stage) |
-
-### Non-blocking hooks
-
-| Hook | Scope |
-|---|---|
-| `local-smoke-test` | Runs `smoke_test.sh` (failure does not block commit) |
-| `local-integration-test` | Runs `integration_test.sh` (failure does not block commit) |
+| Hook | Stage | Scope |
+|---|---|---|
+| `trailing-whitespace`, `end-of-file-fixer`, `check-merge-conflict`, `check-xml`, `check-yaml`, `check-toml`, `check-json`, `check-added-large-files`, `detect-private-key`, `check-executables-have-shebangs`, `no-commit-to-branch` | `commit` | General formatting, syntax, secret/size hygiene, main-branch guard |
+| `gitleaks` | `commit` | Secret detection |
+| `uv-lock` | `commit` | `uv.lock` freshness check |
+| `ruff`, `ruff-format` | `commit` | Python linting (including Bandit `S` rules) and formatting |
+| `ty-check` | `commit` | Python type checking (`uv run ty check src`) |
+| `no-local-home-paths` | `commit` | Blocks hardcoded `/home/<user>/` paths |
+| `shellcheck` (`shellcheck-py`) | `commit` | Shell script linting |
+| `shfmt` | `commit` | Shell script formatting (`-i 2 -ci`) |
+| `hadolint` | `commit` | Dockerfile linting |
+| `commitizen` | `commit-msg` | Conventional Commits validation |
+| `reject-protected-branch-push` | `pre-push` | Blocks direct pushes from `main` |
+| `local-trivy-config` | `manual` | Opt-in Trivy config scan (`CRITICAL`/`HIGH`) |
 
 ## CI/CD Pipeline
 
-GitHub Actions workflow (`.github/workflows/ci.yml`):
+GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into `main`, pushes to `main`, and manual
+`workflow_dispatch` triggers with least-privilege permissions (`contents: read` by default):
 
-### Pull requests to `dev`/`main` (and `workflow_dispatch`)
+1. **Secret Scan** — checks out full git history (`fetch-depth: 0`) and runs Gitleaks across commit history.
+2. **Static Checks** — syncs the locked `uv` dev environment (`pyproject.toml`/`uv.lock`), installs checksum-verified
+   Hadolint/Trivy (`ci-tools.env`), and runs `pre-commit run --all-files`, `ruff`, `ty`, `pytest`, `trivy config`
+   (`CRITICAL`/`HIGH`), and `tests/smoke_test.sh`.
+3. **Build Image** — builds `fuseki:${GITHUB_SHA}` once and exports it as a short-lived workflow artifact.
+4. **Vulnerability Scan** — scans the exported image artifact with checksummed Trivy (`CRITICAL`/`HIGH`, ignoring unfixed).
+5. **Integration Tests** — loads the same exported image artifact and runs `tests/integration_test.sh`.
+6. **Release Tag** (push to `main` only, `contents: write`) — runs `scripts/tag-release.sh` after all verification gates
+   pass; creates and pushes `v<version>` only when `.cz.toml` was bumped.
 
-1. Validate merge source branch (conventional prefix required for `dev`; `dev` or `fix/*` for `main`).
-2. Install Python, Commitizen, pre-commit, Hadolint, Trivy.
-3. Restore pre-commit environment cache.
-4. Run pre-commit checks (`pre-commit run --all-files`).
-5. Run smoke tests.
-6. Build image.
-7. Run Trivy vulnerability scan (CRITICAL/HIGH, fail on findings).
-8. Run integration tests.
+GitHub Release publishing is handled by `.github/workflows/release.yml` on `v*` tag pushes or manual
+`workflow_dispatch`: it verifies the tag matches `.cz.toml` and `pyproject.toml`, builds a source archive with
+`SHA256SUMS.txt`, and publishes the GitHub Release via `gh release create --generate-notes`.
 
-### Push to `dev`
-
-- Build dev image (`<version>-<commit-sha>`).
-
-### Push to `main` or `release/*`
-
-- Tag release via `scripts/tag-release.sh`.
-- Build production release image (`<version>`) via `build-image.sh --release`.
 ### Dependency management
 
-Dependabot (`.github/dependabot.yml`) monitors GitHub Actions and Dockerfile base images weekly.
+Dependabot (`.github/dependabot.yml`) monitors GitHub Actions (SHA-pinned), Dockerfile base images, and `uv`
+dependencies weekly targeting `main`, with grouped PRs per ecosystem. Hadolint and Trivy versions/checksums are pinned
+in `ci-tools.env`.
 
 ## Version Management
 
 - Version tracked in `.cz.toml` (`[tool.commitizen] version`).
-- Release versions are bumped via `cz bump` (Commitizen).
-- Pre-push hook (`enforce-version-bump.sh`) requires version increments when pushing to `main` or `release/*`.
-- `scripts/tag-release.sh` creates and pushes a `v<version>` git tag exclusively on `main` or `release/*` branches.
+- Release versions are bumped intentionally via `cz bump` (Commitizen) in a PR; routine PRs do not require a bump.
+- `scripts/tag-release.sh` creates and pushes `v<version>` on `main` or `release/*` when the version increased, and exits
+  cleanly without tagging when unchanged.

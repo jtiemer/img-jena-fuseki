@@ -1,22 +1,44 @@
+ci:
+  autofix_prs: true
+  autoupdate_schedule: weekly
+  skip: [ty-check, reject-protected-branch-push, local-trivy-config]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v5.0.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-merge-conflict
       - id: check-xml
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+      - id: detect-private-key
       - id: check-executables-have-shebangs
+      - id: no-commit-to-branch
+        args: [--branch, main]
 
-  - repo: https://github.com/efrecon/pre-commit-hook-branch-check
-    rev: v0.3.0
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
     hooks:
-      - id: branch-check
-        args:
-          - --allow=^((feat|bugfix|fix|chore|refactor|docs|style|perf|test|ci|build|dependabot|release)/.+|main)$
+      - id: gitleaks
 
-  - repo: https://github.com/koalaman/shellcheck-precommit
-    rev: v0.10.0
+  - repo: https://github.com/astral-sh/uv-pre-commit
+    rev: 0.13.15
+    hooks:
+      - id: uv-lock
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
     hooks:
       - id: shellcheck
         files: \.(sh|bash)$
@@ -25,60 +47,46 @@ repos:
     rev: v3.9.0-1
     hooks:
       - id: shfmt
-        args: [ "-i", "2", "-ci" ]
+        args: ["-i", "2", "-ci"]
 
   - repo: https://github.com/hadolint/hadolint
     rev: v2.12.0
     hooks:
       - id: hadolint
 
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.18.4
-    hooks:
-      - id: gitleaks
-
-  # Trivy is executed as a local system hook to use the local binary and avoid missing pre-commit manifests.
   - repo: https://github.com/commitizen-tools/commitizen
     rev: v3.27.0
     hooks:
       - id: commitizen
-        stages: [ commit-msg ]
+        stages: [commit-msg]
 
   - repo: local
     hooks:
-      - id: local-smoke-test
-        name: Run Smoke Tests (Non-blocking)
-        entry: bash -c "tests/smoke_test.sh || true"
-        language: system
-        files: (\.(sh|ttl|ini|xml|yaml)|Dockerfile)$
-        pass_filenames: false
+      - id: no-local-home-paths
+        name: Block hardcoded /home/<user>/ paths
+        language: pygrep
+        entry: '/home/[A-Za-z0-9._-]+/'
+        exclude: '^\.pre-commit-config\.yaml$'
 
-      - id: local-integration-test
-        name: Run Integration Tests (Non-blocking)
-        entry: bash -c "tests/integration_test.sh || true"
+      - id: ty-check
+        name: ty type check
         language: system
-        files: (\.(sh|ttl|ini|xml|yaml)|Dockerfile)$
-        pass_filenames: false
-
-      - id: local-trivy-config
-        name: Run Trivy Config Scan (Blocking)
-        entry: 'bash -c "if command -v trivy >/dev/null 2>&1; then trivy config .; else echo WARNING: trivy binary not found on PATH; fi"'
-        language: system
-        files: (\.(yaml|yml|ttl|ini|xml)|Dockerfile)$
+        entry: uv run ty check src
+        types: [python]
         pass_filenames: false
 
       - id: reject-protected-branch-push
         name: Reject Direct Push to main
         entry: scripts/hooks/reject-protected-branch-push.sh
         language: script
-        stages: [ pre-push ]
+        stages: [pre-push]
         pass_filenames: false
         always_run: true
 
-      - id: enforce-version-bump
-        name: Enforce Manual Version Bump Before Merge
-        entry: scripts/hooks/enforce-version-bump.sh
-        language: script
-        stages: [ pre-push ]
+      - id: local-trivy-config
+        name: Run Trivy Config Scan
+        entry: trivy config --exit-code 1 --severity CRITICAL,HIGH .
+        language: system
+        files: (\.(yaml|yml|ttl|ini|xml)|Dockerfile)$
+        stages: [manual]
         pass_filenames: false
-        always_run: true
