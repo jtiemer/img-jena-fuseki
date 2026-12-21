@@ -8,7 +8,7 @@ respectable, fully accounted-for arrangement.
 - **Runtime Base**: `alpine:3.24` with a custom minimal JRE built via `jlink`/`jdeps` from `eclipse-temurin:25-jdk-alpine`.
 - **Database Engine**: Apache Jena / Fuseki (TDB2 storage) with bundled Jena CLI tools.
 - **Search Engine**: Apache Lucene (integrated via `jena-text`).
-- **Security**: Apache Shiro (HTTP Basic authentication, SHA-256 hashed credentials, RBAC).
+- **Security**: Apache Shiro (HTTP Basic authentication, salted `PasswordMatcher` credentials, RBAC, fail-closed default credential guard).
 - **Logging**: log4j2 (Console plain text and ConsoleJson structured JSON output).
 - **CI/CD**: GitHub Actions with Dependabot for dependency updates.
 
@@ -69,6 +69,7 @@ Exposed on port `3030`:
 | `JENA_HOME` | `/fuseki/app/jena-cli` | Apache Jena CLI tools directory |
 | `JAVA_HOME` | `/custom-jre` | Custom minimal JRE path |
 | `REQUIRE_LUCENE` | `true` | Enforce Lucene index configuration on startup |
+| `ALLOW_DEFAULT_CREDENTIALS` | `false` | Opt-in flag allowing the shipped dev `change-me` credentials (never enable in production) |
 | `LOGGING` | `-Dlog4j.configurationFile=...log4j2.xml` | JVM logging flags |
 | `JVM_ARGS` | `-Xms512m -Xmx1g` | JVM memory limits |
 | `SSL_CERT_FILE` | `/etc/ssl/certs/ca-certificates.crt` | CA certificates trust bundle |

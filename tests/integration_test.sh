@@ -417,6 +417,21 @@ else
   fail "tdb2.tdbquery did not read the expected named-graph triple (output: ${CLI_NAMED_RESULT})"
 fi
 
+# ── 14b. Fail-closed guard on shipped default credentials ─────────────────────
+set +e
+FAIL_CLOSED_OUTPUT=$("$ENGINE" run --rm --read-only \
+  --tmpfs /fuseki/run:mode=1777 \
+  --tmpfs /tmp:mode=1777 \
+  "$RESOLVED_IMAGE" 2>&1)
+FAIL_CLOSED_EXIT=$?
+set -e
+if [[ "$FAIL_CLOSED_EXIT" -ne 0 ]] \
+  && printf '%s' "$FAIL_CLOSED_OUTPUT" | grep -q "Refusing to start with shipped default credentials"; then
+  pass "container fails closed (exit ${FAIL_CLOSED_EXIT}) when shipped default credentials are used without opt-in"
+else
+  fail "container did not fail closed on shipped default credentials (exit=${FAIL_CLOSED_EXIT}, output=${FAIL_CLOSED_OUTPUT})"
+fi
+
 # ── 15. Config volume mount override ──────────────────────────────────────────
 # Self-contained: its own volume and mock config, independent of the test
 # container above (already stopped, freeing FUSEKI_PORT).
@@ -428,25 +443,28 @@ chmod 755 "$MOCK_CONFIG_DIR"
 cp "${ROOT_DIR}/config/config.ttl" "${ROOT_DIR}/config/log4j2.xml" "${MOCK_CONFIG_DIR}/"
 chmod 644 "${MOCK_CONFIG_DIR}"/*
 
-# Custom shiro.ini with a different admin password ('foo').
+# Custom shiro.ini with a different admin password ('foo') using salted PasswordMatcher.
 cat << 'EOF' > "${MOCK_CONFIG_DIR}/shiro.ini"
 [main]
-sha256Matcher = org.apache.shiro.authc.credential.Sha256CredentialsMatcher
+passwordService = org.apache.shiro.authc.credential.DefaultPasswordService
+passwordMatcher = org.apache.shiro.authc.credential.PasswordMatcher
+passwordMatcher.passwordService = $passwordService
 pwRealm = org.apache.shiro.realm.text.IniRealm
-pwRealm.credentialsMatcher = $sha256Matcher
+pwRealm.credentialsMatcher = $passwordMatcher
 pwRealm.resourcePath = file:/fuseki/run/shiro.ini
 securityManager.realms = $pwRealm
 
 [users]
-admin = 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae, admin
+admin = "$shiro1$SHA-256$500000$/iRwiRapUdpkuBjn6EOWug==$34cYJ6R1nvgPtWjveonFd2Edbs1rjD+LSa/SLRDzXw8=", admin
 
 [roles]
 admin = *
 
 [urls]
-/$/status = anon
 /$/ping = anon
-/** = authcBasic
+/$/** = authcBasic, roles[admin]
+/*/query = authcBasic, perms[sparql:query]
+/** = authcBasic, roles[admin]
 EOF
 
 "$ENGINE" volume create "$OVERRIDE_VOLUME" >/dev/null
