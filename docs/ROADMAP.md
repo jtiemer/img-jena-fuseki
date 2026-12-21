@@ -21,7 +21,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Weekly upstream Jena/Fuseki release & OSV.dev advisory monitoring (`pgfuseki jena check\|bump`) | Done | `#103` |
 | | Optional corporate CA injection (Stage 1 OS, custom JRE `cacerts`, Stage 2 OS) | Done | — |
 | | Hardened non-root runtime (`UID/GID 10001:10001`, `--read-only`, `tmpfs`) | Done | — |
-| | Container-aware JVM memory defaults, `HEALTHCHECK`, OCI labels, digest pinning | Next | `#71` |
+| | Container-aware JVM memory defaults, `HEALTHCHECK`, OCI labels, digest pinning | Done | `#71` |
 | | `jlink`/`jdeps` flag modernization (`--compress=zip-6`, `--multi-release`, prune `java.desktop`) | Planned | `#72` |
 | **RDF & Search** | TDB2 persistence + Lucene fulltext (`text`, `text_long`) + SHACL + GSP (`/get`, `/data`) | Done | — |
 | | Bundled Apache Jena CLI tools (`tdb2.*`) + lock-safe dev CLI wrappers | Done | — |
@@ -52,9 +52,8 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 ### Next (Active Focus)
 
-1. **Container & Runtime Polish (`#71`, `#72`)**
-   - Replace hardcoded `-Xms512m -Xmx1g` defaults with cgroup-aware `-XX:MaxRAMPercentage` / `-XX:InitialRAMPercentage`.
-   - Add Dockerfile `HEALTHCHECK`, `org.opencontainers.image.*` labels, base image digest pinning, and modern `jlink` flags.
+1. **`jlink` / `jdeps` Flag Modernization (`#72`)**
+   - Clean up legacy `--compress=2` / `--multi-release` flags and prune unnecessary JDK modules where safe.
 2. **Transaction-Safe Backup & Restore (`#31`, `#32`)**
    - Build a clean, from-scratch transactional backup/restore flow using Fuseki's Admin API (`POST /$/backup/default`)
      or offline `tdb2.tdbbackup` against named volumes, with atomic clean-directory swap and Lucene index rebuild.

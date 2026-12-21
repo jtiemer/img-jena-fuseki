@@ -4,8 +4,9 @@ Operating procedures for the containerized Fuseki service.
 
 ## Health Checks
 
-Unauthenticated GET to `/$/ping` returns HTTP 200 with an ISO 8601 timestamp. Suitable for liveness/readiness probes,
-and for settling disputes about whether the container is merely resting.
+The image defines a built-in `HEALTHCHECK` polling `http://127.0.0.1:3030/$/ping` every 30s (`--timeout=5s`,
+`--start-period=30s`, `--retries=3`). Unauthenticated GET to `/$/ping` returns HTTP 200 with an ISO 8601 timestamp.
+Suitable for liveness/readiness probes, and for settling disputes about whether the container is merely resting.
 
 ```bash
 curl -fsS http://localhost:3030/$/ping
@@ -16,7 +17,7 @@ curl -fsS http://localhost:3030/$/ping
 All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not necessarily indicate distress.
 
 - **Plain text** (default): human-readable `PatternLayout`.
-- **Structured JSON**: set `JVM_ARGS="-Dlog.appender=ConsoleJson -Xms512m -Xmx1g"` to switch to JSON output.
+- **Structured JSON**: set `JVM_ARGS="-Dlog.appender=ConsoleJson -XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0"` to switch to JSON output.
 
 ## Data Persistence
 
@@ -173,4 +174,6 @@ docker run -d \
 | Medium | ~1M | ~1 GB | Monitor heap usage |
 | Large | >10M | >10 GB | Increase `-Xmx`, consider compaction schedule |
 
-JVM memory defaults: `-Xms512m -Xmx1g` (override via `JVM_ARGS`).
+JVM memory defaults are container-aware: `-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0` (automatically
+scaling to the container's cgroup memory limit while leaving 25% headroom for TDB2 memory-mapped buffers, Lucene, and
+JVM metaspace; override via `JVM_ARGS` or adjust the container's `--memory` limit).

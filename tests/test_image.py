@@ -257,3 +257,30 @@ def test_build_image_uses_pinned_fuseki_version_and_checksums_by_default(
     assert "FUSEKI_VERSION=6.3.0" in recorded[0]
     assert "FUSEKI_SHA512=" in recorded[0]
     assert "JENA_CLI_SHA512=" in recorded[0]
+
+
+def test_build_image_passes_oci_metadata_build_args_and_fork_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.1.17"\n', encoding="utf-8")
+    monkeypatch.setenv("FUSEKI_VERSION", "6.4.0")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme-corp/custom-fuseki")
+    monkeypatch.delenv("IMAGE_SOURCE", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+
+    recorded: list[list[str]] = []
+    monkeypatch.setattr(
+        image,
+        "run_cmd",
+        lambda cmd, **kw: recorded.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+
+    image.build_image(repo_root=tmp_path, tag="0.2.0", runtime="docker")
+    cmd = recorded[0]
+    assert "IMAGE_VERSION=0.2.0" in cmd
+    assert any(arg.startswith("IMAGE_REVISION=") for arg in cmd)
+    assert any(arg.startswith("IMAGE_CREATED=") and len(arg) > len("IMAGE_CREATED=") for arg in cmd)
+    assert "IMAGE_SOURCE=https://github.com/acme-corp/custom-fuseki" in cmd

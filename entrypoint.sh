@@ -43,7 +43,7 @@ fi
 
 # Set logging and JVM memory flags so they can be overridden by environment variables.
 export LOGGING="${LOGGING:-"-Dlog4j.configurationFile=$FUSEKI_CONFIG_DIR/log4j2.xml"}"
-export JVM_ARGS="${JVM_ARGS:-"-Xms512m -Xmx1g"}"
+export JVM_ARGS="${JVM_ARGS:-"-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0"}"
 
 # Keep runtime config paths explicit so mounted files can replace defaults.
 # No --localhost flag: Fuseki listens on all interfaces by default when using --config.

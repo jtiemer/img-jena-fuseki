@@ -108,6 +108,20 @@ def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: st
     env_list = cfg.get("Env") or []
     assert any(item == "JAVA_HOME=/custom-jre" for item in env_list)
     assert any(item == "JENA_HOME=/fuseki/app/jena-cli" for item in env_list)
+    assert any(item == "JVM_ARGS=-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0" for item in env_list)
+
+    labels = cfg.get("Labels") or {}
+    assert labels.get("org.opencontainers.image.title") == "perfectly-good-fuseki"
+    assert labels.get("org.opencontainers.image.licenses") == "Apache-2.0"
+    assert str(labels.get("org.opencontainers.image.source", "")).startswith("https://")
+    assert labels.get("org.opencontainers.image.version")
+    assert labels.get("org.opencontainers.image.revision")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(labels.get("io.github.jtiemer.fuseki.version", "")))
+
+    healthcheck = cfg.get("Healthcheck")
+    if runtime == "docker" or healthcheck is not None:
+        assert healthcheck is not None, "Docker image must embed HEALTHCHECK config"
+        assert any("/$/ping" in str(part) for part in (healthcheck.get("Test") or []))
 
     probe = run_cmd(
         [
@@ -125,7 +139,8 @@ def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: st
             "! touch /fuseki/app/.ro-probe 2>/dev/null; "
             "! touch /fuseki/config/.ro-probe 2>/dev/null; "
             "! touch /etc/.ro-probe 2>/dev/null; "
-            "/custom-jre/bin/java -version 2>&1; "
+            "/custom-jre/bin/java $JVM_ARGS -XX:+PrintFlagsFinal -version 2>&1 "
+            "| grep -E 'UseContainerSupport|InitialRAMPercentage|MaxRAMPercentage'; "
             "tdb2.tdbquery --version 2>&1; "
             'bad=$(find /fuseki -type f \\( -name "*.bat" -o -name "*.cmd" -o -name "*.exe" \\)); '
             'test -z "$bad"',
@@ -133,6 +148,9 @@ def test_oci_image_metadata_and_filesystem_contract(runtime: str, test_image: st
         capture=True,
     )
     assert "Jena" in probe.stdout
+    assert re.search(r"UseContainerSupport\s*=\s*true", probe.stdout)
+    assert re.search(r"InitialRAMPercentage\s*=\s*25\.0", probe.stdout)
+    assert re.search(r"MaxRAMPercentage\s*=\s*75\.0", probe.stdout)
 
 
 # ── Tier 2 & 3: Live Fuseki Runtime, Security, RDF, Lucene, SHACL, GSP ───────

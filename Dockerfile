@@ -1,5 +1,7 @@
+ARG FUSEKI_VERSION=6.4.0
+
 # --- Stage 1: Build & Download dependencies + Custom JRE ---
-FROM docker.io/library/eclipse-temurin:25-jdk-alpine AS builder
+FROM docker.io/library/eclipse-temurin:25-jdk-alpine@sha256:22edbb1021420ae6e248519d1af07577742314d67d4c60fcbb2e285b7e47fa78 AS builder
 
 # Optional corporate CA certificates: install any valid PEM .crt files into
 # Stage 1 OS trust store and stage them for Stage 2 + custom JRE cacerts.
@@ -17,7 +19,7 @@ RUN mkdir -p /tmp/valid-certs \
     && if [ "$has_certs" -eq 1 ]; then update-ca-certificates; fi \
     && rm -rf /tmp/custom-certs
 
-ARG FUSEKI_VERSION=6.4.0
+ARG FUSEKI_VERSION
 ARG JENA_CLI_TOOLS_VERSION=${FUSEKI_VERSION}
 ARG FUSEKI_SHA512=ffa1b2253e956f31f08af0dbd5f1f714b50dd4d1a44a2c8a15f559af74e6eefa76c2a338e95d9ca6f4e915db34838eea6ac6d586ddf5f4ee45b6eb5ade38d2ea
 ARG JENA_CLI_SHA512=3b4a22a755b19dea841ee2b7ab59c62d32bd9a458a2fedbda29911b11cb64ed8c4752627448da738497ad902c0068fb81097bb6cbb8ce7a4509dedc02bfefa90
@@ -111,7 +113,7 @@ RUN java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
        done
 
 # --- Stage 2: Final minimal runtime ---
-FROM docker.io/library/alpine:3.25
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Set environment variables
 ENV FUSEKI_ROOT=/fuseki \
@@ -119,7 +121,7 @@ ENV FUSEKI_ROOT=/fuseki \
     FUSEKI_CONFIG_DIR=/fuseki/config \
     FUSEKI_DATA=/fuseki/data \
     FUSEKI_RUN=/fuseki/run \
-    JVM_ARGS="-Xms512m -Xmx1g" \
+    JVM_ARGS="-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0" \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     JENA_HOME=/fuseki/app/jena-cli \
     JAVA_HOME=/custom-jre \
@@ -169,8 +171,30 @@ RUN chmod +x /entrypoint.sh \
 # Expose port
 EXPOSE 3030
 
+# Container healthcheck against unauthenticated Fuseki ping endpoint
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["curl", "-fsS", "http://127.0.0.1:3030/$/ping"]
+
 # Mark data volume
 VOLUME ["/fuseki/data"]
+
+# Standard OCI metadata labels (placed late to preserve layer cache across commits)
+ARG FUSEKI_VERSION
+ARG IMAGE_VERSION=0.0.0-dev
+ARG IMAGE_REVISION=unknown
+ARG IMAGE_CREATED=""
+ARG IMAGE_SOURCE="https://github.com/jtiemer/perfectly-good-fuseki"
+
+LABEL org.opencontainers.image.title="perfectly-good-fuseki" \
+      org.opencontainers.image.description="Hardened, minimal Apache Jena Fuseki (TDB2 + Lucene) container image on Alpine Linux with a custom jlink JRE" \
+      org.opencontainers.image.url="${IMAGE_SOURCE}" \
+      org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.documentation="${IMAGE_SOURCE}/tree/main/docs" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.created="${IMAGE_CREATED}" \
+      io.github.jtiemer.fuseki.version="${FUSEKI_VERSION}"
 
 # Run container as non-privileged user
 USER 10001:10001

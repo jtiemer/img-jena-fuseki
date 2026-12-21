@@ -5,7 +5,8 @@ respectable, fully accounted-for arrangement.
 
 ## Technology Stack
 
-- **Runtime Base**: `alpine:3.25` with a custom minimal JRE built via `jlink`/`jdeps` from `eclipse-temurin:25-jdk-alpine`.
+- **Runtime Base**: Multi-arch digest-pinned `alpine:3.25` with a custom minimal JRE built via `jlink`/`jdeps` from
+  multi-arch digest-pinned `eclipse-temurin:25-jdk-alpine` (kept current via Dependabot `docker` PRs).
 - **Database Engine**: Apache Jena / Fuseki (TDB2 storage) with bundled Jena CLI tools.
 - **Search Engine**: Apache Lucene (integrated via `jena-text`).
 - **Security**: Apache Shiro (HTTP Basic authentication, salted `PasswordMatcher` credentials, RBAC, fail-closed default credential guard).
@@ -31,7 +32,10 @@ respectable, fully accounted-for arrangement.
    (`ca-certificates`, `tzdata`, `bash`, `curl`).
 2. Creates non-privileged user `fuseki` (UID 10001, GID 10001).
 3. Copies custom JRE, Fuseki binaries, Jena CLI tools, entrypoint, and configuration files.
-4. Final image size: ~167 MB.
+4. Stamps standard `org.opencontainers.image.*` labels (`title`, `description`, `source`, `licenses`, `version`,
+   `revision`, `created`) plus `io.github.jtiemer.fuseki.version`, and declares a `HEALTHCHECK` against
+   `http://127.0.0.1:3030/$/ping`.
+5. Final image size: ~171 MB.
 
 ## Security Model
 
@@ -73,7 +77,7 @@ Exposed on port `3030`:
 | `REQUIRE_LUCENE` | `true` | Enforce Lucene index configuration on startup |
 | `ALLOW_DEFAULT_CREDENTIALS` | `false` | Opt-in flag allowing the shipped dev `change-me` credentials (never enable in production) |
 | `LOGGING` | `-Dlog4j.configurationFile=...log4j2.xml` | JVM logging flags |
-| `JVM_ARGS` | `-Xms512m -Xmx1g` | JVM memory limits |
+| `JVM_ARGS` | `-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0` | Container-aware JVM heap flags (scales to cgroup memory limit) |
 | `SSL_CERT_FILE` | `/etc/ssl/certs/ca-certificates.crt` | CA certificates trust bundle |
 
 ## Configuration Defaults

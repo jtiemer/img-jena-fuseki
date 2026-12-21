@@ -2,6 +2,7 @@
 
 import os
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 from perfectly_good_fuseki.common import (
@@ -22,11 +23,15 @@ from perfectly_good_fuseki.jena import (
 )
 from perfectly_good_fuseki.style import cyan, dim, green
 from perfectly_good_fuseki.version import (
+    commit_timestamp_utc,
+    full_commit_sha,
     has_exact_release_tag,
     is_clean_worktree,
     read_project_version,
     short_commit_sha,
 )
+
+DEFAULT_IMAGE_SOURCE = "https://github.com/jtiemer/perfectly-good-fuseki"
 
 _MAVEN_LATEST_RE = re.compile(r"<latest>([0-9]+\.[0-9]+\.[0-9]+)</latest>")
 _APACHE_TARBALL_RE = re.compile(r"apache-jena-fuseki-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz")
@@ -157,6 +162,15 @@ def build_image(
         if env.get("JENA_CLI_SHA512")
         else (pinned.jena_cli_sha512 if pinned is not None and eff_jena_ver == pinned.version else "")
     )
+    eff_revision = env.get("IMAGE_REVISION") or full_commit_sha(root)
+    eff_created = (
+        env.get("IMAGE_CREATED") or commit_timestamp_utc(root) or datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    gh_server = env.get("GITHUB_SERVER_URL", "").rstrip("/")
+    gh_repo = env.get("GITHUB_REPOSITORY", "").strip("/")
+    eff_source = env.get("IMAGE_SOURCE") or (
+        f"{gh_server}/{gh_repo}" if gh_server and gh_repo else DEFAULT_IMAGE_SOURCE
+    )
     rt = detect_runtime(runtime)
 
     full_ref = f"{eff_image}:{eff_tag}"
@@ -171,6 +185,14 @@ def build_image(
         f"FUSEKI_SHA512={eff_fuseki_sha}",
         "--build-arg",
         f"JENA_CLI_SHA512={eff_cli_sha}",
+        "--build-arg",
+        f"IMAGE_VERSION={eff_tag}",
+        "--build-arg",
+        f"IMAGE_REVISION={eff_revision}",
+        "--build-arg",
+        f"IMAGE_CREATED={eff_created}",
+        "--build-arg",
+        f"IMAGE_SOURCE={eff_source}",
         "-t",
         full_ref,
         "-f",
