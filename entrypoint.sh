@@ -16,10 +16,14 @@ FUSEKI_SHIRO="$FUSEKI_CONFIG_DIR/shiro.ini"
 # shellcheck disable=SC2016
 SHIPPED_ADMIN_HASH='$shiro1$SHA-256$500000$3gwefyChkjZDdP++vJBS4w==$yV7M3qz7Skwy8ZVj5gW8djtJlwqyQ7fMF4ggT6MrLuk='
 # shellcheck disable=SC2016
-SHIPPED_READER_HASH='$shiro1$SHA-256$500000$CzR4y9ufIZECvk4whWwFpA==$P08ig249mkPg86dw0DUCCYOUd9EMf+a+RRoQbOS1HA8='
+SHIPPED_RW_USER_HASH='$shiro1$SHA-256$500000$4o61rpqd070zmPmp6vQCsA==$6shSiM/6LtSz4ktqhmVJ05psJQFeaFDC1R9VbKO1gqM='
+# shellcheck disable=SC2016
+SHIPPED_RO_USER_HASH='$shiro1$SHA-256$500000$CzR4y9ufIZECvk4whWwFpA==$P08ig249mkPg86dw0DUCCYOUd9EMf+a+RRoQbOS1HA8='
 
 if [ -f "$FUSEKI_SHIRO" ] \
-  && { grep -Fq "$SHIPPED_ADMIN_HASH" "$FUSEKI_SHIRO" || grep -Fq "$SHIPPED_READER_HASH" "$FUSEKI_SHIRO"; }; then
+  && { grep -Fq "$SHIPPED_ADMIN_HASH" "$FUSEKI_SHIRO" \
+    || grep -Fq "$SHIPPED_RW_USER_HASH" "$FUSEKI_SHIRO" \
+    || grep -Fq "$SHIPPED_RO_USER_HASH" "$FUSEKI_SHIRO"; }; then
   if [ "$ALLOW_DEFAULT_CREDENTIALS" != "true" ]; then
     echo "ERROR: Refusing to start with shipped default credentials in $FUSEKI_SHIRO." >&2
     echo "Mount a custom shiro.ini with unique salted password hashes, or set ALLOW_DEFAULT_CREDENTIALS=true for local development." >&2

@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 
 ROOT_DIR = find_repo_root()
 ADMIN_AUTH = ("admin", "change-me")
-READER_AUTH = ("reader", "change-me")
+RW_USER_AUTH = ("rw_user", "change-me")
+RO_USER_AUTH = ("ro_user", "change-me")
 
 pytestmark = pytest.mark.integration
 
@@ -321,52 +322,58 @@ def test_shacl_conforming_and_violating(seeded_fuseki: FusekiInstance) -> None:
 
 @pytest.mark.capability("shiro_rbac")
 def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
-    # Anonymous and invalid credentials rejected with 401
+    # Anonymous, bad passwords, and nonexistent/removed usernames rejected with 401
     assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=None).status == 401
-    for bad_auth in (("admin", "wrong-pass"), ("reader", "wrong-pass"), ("ghost", "change-me")):
+    for bad_auth in (
+        ("admin", "wrong-pass"),
+        ("rw_user", "wrong-pass"),
+        ("ro_user", "wrong-pass"),
+        ("reader", "change-me"),
+        ("ghost", "change-me"),
+    ):
         assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=bad_auth).status == 401
     anon_srv = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", "/$/server")
     assert anon_srv is not None and anon_srv.status == 401
 
-    # Reader allowed on query, /get (read-only GSP), and /shacl
-    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=READER_AUTH).status == 200
-    reader_get = http_request(
+    # ro_user allowed on query, /get (read-only GSP), and /shacl
+    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=RO_USER_AUTH).status == 200
+    ro_get = http_request(
         seeded_fuseki.host,
         seeded_fuseki.port,
         "GET",
         "/default/get?default",
         headers={"Accept": "text/turtle"},
-        auth=READER_AUTH,
+        auth=RO_USER_AUTH,
     )
-    assert reader_get is not None and reader_get.status == 200
-    reader_get_post = http_request(
+    assert ro_get is not None and ro_get.status == 200
+    ro_get_post = http_request(
         seeded_fuseki.host,
         seeded_fuseki.port,
         "POST",
         "/default/get?default",
         body='<http://example.org/forbid> <http://example.org/p> "no" .\n',
         headers={"Content-Type": "text/turtle"},
-        auth=READER_AUTH,
+        auth=RO_USER_AUTH,
     )
-    assert reader_get_post is not None and reader_get_post.status == 405
+    assert ro_get_post is not None and ro_get_post.status == 405
 
-    reader_shacl = http_request(
+    ro_shacl = http_request(
         seeded_fuseki.host,
         seeded_fuseki.port,
         "POST",
         "/default/shacl?graph=default",
         body="@prefix sh: <http://www.w3.org/ns/shacl#> . [] a sh:NodeShape .",
         headers={"Content-Type": "text/turtle"},
-        auth=READER_AUTH,
+        auth=RO_USER_AUTH,
     )
-    assert reader_shacl is not None and reader_shacl.status == 200
+    assert ro_shacl is not None and ro_shacl.status == 200
 
-    # Reader denied (403) on update, GSP /data (all verbs), dataset root, and admin endpoints
+    # ro_user denied (403) on update, GSP /data (all verbs), dataset root, and admin endpoints
     assert (
         _sparql_update(
             seeded_fuseki,
             'INSERT DATA { <http://example.org/forbid> <http://example.org/p> "no" . }',
-            auth=READER_AUTH,
+            auth=RO_USER_AUTH,
         ).status
         == 403
     )
@@ -379,30 +386,31 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
             "/default/data?default",
             body='<http://example.org/forbid> <http://example.org/p> "no" .\n' if has_body else None,
             headers={"Content-Type": "text/turtle"} if has_body else None,
-            auth=READER_AUTH,
+            auth=RO_USER_AUTH,
         )
         assert resp is not None and resp.status == 403
 
-    root_post = http_request(
+    root_post_ro = http_request(
         seeded_fuseki.host,
         seeded_fuseki.port,
         "POST",
         "/default",
         body='INSERT DATA { <http://example.org/forbid> <http://example.org/p> "no" . }',
         headers={"Content-Type": "application/sparql-update"},
-        auth=READER_AUTH,
+        auth=RO_USER_AUTH,
     )
-    assert root_post is not None and root_post.status == 403
+    assert root_post_ro is not None and root_post_ro.status == 403
 
     for method, admin_path in (
         ("GET", "/$/server"),
+        ("GET", "/$/datasets"),
         ("POST", "/$/backup/default"),
         ("POST", "/$/compact/default"),
     ):
-        resp = http_request(seeded_fuseki.host, seeded_fuseki.port, method, admin_path, auth=READER_AUTH)
+        resp = http_request(seeded_fuseki.host, seeded_fuseki.port, method, admin_path, auth=RO_USER_AUTH)
         assert resp is not None and resp.status == 403
 
-    # Verify NONE of reader's rejected write attempts mutated the dataset
+    # Verify NONE of ro_user's rejected write attempts mutated the dataset
     verify_clean = _sparql_query(
         seeded_fuseki,
         "SELECT ?o WHERE { <http://example.org/forbid> ?p ?o }",
@@ -410,6 +418,84 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
     )
     assert verify_clean.status == 200
     assert verify_clean.json()["results"]["bindings"] == []
+
+    # rw_user allowed on query, /get, /shacl, /update, and GSP /data (read/write)
+    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=RW_USER_AUTH).status == 200
+    rw_get = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "GET",
+        "/default/get?default",
+        headers={"Accept": "text/turtle"},
+        auth=RW_USER_AUTH,
+    )
+    assert rw_get is not None and rw_get.status == 200
+    rw_shacl = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/default/shacl?graph=default",
+        body="@prefix sh: <http://www.w3.org/ns/shacl#> . [] a sh:NodeShape .",
+        headers={"Content-Type": "text/turtle"},
+        auth=RW_USER_AUTH,
+    )
+    assert rw_shacl is not None and rw_shacl.status == 200
+
+    rw_ins = _sparql_update(
+        seeded_fuseki,
+        'INSERT DATA { <http://example.org/rw-probe> <http://example.org/p> "ok" . }',
+        auth=RW_USER_AUTH,
+    )
+    assert rw_ins.status in {200, 204}
+    rw_del = _sparql_update(
+        seeded_fuseki,
+        'DELETE DATA { <http://example.org/rw-probe> <http://example.org/p> "ok" . }',
+        auth=RW_USER_AUTH,
+    )
+    assert rw_del.status in {200, 204}
+
+    rw_gsp_path = "/default/data?graph=http://example.org/rw-gsp-probe"
+    rw_put = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "PUT",
+        rw_gsp_path,
+        body='<http://example.org/rw-gsp> <http://example.org/p> "ok" .\n',
+        headers={"Content-Type": "text/turtle"},
+        auth=RW_USER_AUTH,
+    )
+    assert rw_put is not None and 200 <= rw_put.status < 300
+    rw_gsp_get = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "GET",
+        rw_gsp_path,
+        headers={"Accept": "text/turtle"},
+        auth=RW_USER_AUTH,
+    )
+    assert rw_gsp_get is not None and rw_gsp_get.status == 200
+    rw_gsp_del = http_request(seeded_fuseki.host, seeded_fuseki.port, "DELETE", rw_gsp_path, auth=RW_USER_AUTH)
+    assert rw_gsp_del is not None and 200 <= rw_gsp_del.status < 300
+
+    # rw_user strictly denied (403) on control-plane /$/** admin endpoints and dataset-root POST
+    root_post_rw = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/default",
+        body='INSERT DATA { <http://example.org/forbid> <http://example.org/p> "no" . }',
+        headers={"Content-Type": "application/sparql-update"},
+        auth=RW_USER_AUTH,
+    )
+    assert root_post_rw is not None and root_post_rw.status == 403
+    for method, admin_path in (
+        ("GET", "/$/server"),
+        ("GET", "/$/datasets"),
+        ("POST", "/$/backup/default"),
+        ("POST", "/$/compact/default"),
+    ):
+        resp = http_request(seeded_fuseki.host, seeded_fuseki.port, method, admin_path, auth=RW_USER_AUTH)
+        assert resp is not None and resp.status == 403
 
     # Admin allowed on /$/server
     admin_srv = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", "/$/server", auth=ADMIN_AUTH)
@@ -502,42 +588,47 @@ def test_fail_closed_on_shipped_default_credentials_full_and_partial(
     assert res.returncode != 0
     assert "Refusing to start with shipped default credentials" in (res.stderr + res.stdout)
 
-    # 2) Partial override: rotating admin while leaving shipped reader hash must STILL fail closed
-    cfg_dir = tmp_path / "partial-override"
-    cfg_dir.mkdir(mode=0o755)
-    shutil.copy(ROOT_DIR / "config" / "config.ttl", cfg_dir / "config.ttl")
-    shutil.copy(ROOT_DIR / "config" / "log4j2.xml", cfg_dir / "log4j2.xml")
+    # 2) Partial overrides: rotating two users while leaving ANY single shipped hash must STILL fail closed
     shipped_shiro = (ROOT_DIR / "config" / "shiro.ini").read_text(encoding="utf-8")
-    partial_shiro = re.sub(
-        r"^admin\s*=.*$",
-        format_shiro_user_entry("admin", "rotated-strong-pass", roles="admin", iterations=1000),
-        shipped_shiro,
-        flags=re.MULTILINE,
-    )
-    (cfg_dir / "shiro.ini").write_text(partial_shiro, encoding="utf-8")
-    cfg_dir.chmod(0o755)
-    for f in cfg_dir.iterdir():
-        f.chmod(0o644)
+    for leftover_user in ("rw_user", "ro_user"):
+        cfg_dir = tmp_path / f"partial-override-{leftover_user}"
+        cfg_dir.mkdir(mode=0o755)
+        shutil.copy(ROOT_DIR / "config" / "config.ttl", cfg_dir / "config.ttl")
+        shutil.copy(ROOT_DIR / "config" / "log4j2.xml", cfg_dir / "log4j2.xml")
+        partial_shiro = shipped_shiro
+        for user, roles in (("admin", "admin"), ("rw_user", "write"), ("ro_user", "read")):
+            if user == leftover_user:
+                continue
+            partial_shiro = re.sub(
+                rf"^{user}\s*=.*$",
+                format_shiro_user_entry(user, f"rotated-{user}-pass", roles=roles, iterations=1000),
+                partial_shiro,
+                flags=re.MULTILINE,
+            )
+        (cfg_dir / "shiro.ini").write_text(partial_shiro, encoding="utf-8")
+        cfg_dir.chmod(0o755)
+        for f in cfg_dir.iterdir():
+            f.chmod(0o644)
 
-    partial_res = run_cmd(
-        [
-            runtime,
-            "run",
-            "--rm",
-            "--read-only",
-            "--tmpfs",
-            "/fuseki/run:mode=1777",
-            "--tmpfs",
-            "/tmp:mode=1777",
-            "-v",
-            f"{cfg_dir}:/fuseki/config:ro",
-            test_image,
-        ],
-        capture=True,
-        check=False,
-    )
-    assert partial_res.returncode != 0
-    assert "Refusing to start with shipped default credentials" in (partial_res.stderr + partial_res.stdout)
+        partial_res = run_cmd(
+            [
+                runtime,
+                "run",
+                "--rm",
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-v",
+                f"{cfg_dir}:/fuseki/config:ro",
+                test_image,
+            ],
+            capture=True,
+            check=False,
+        )
+        assert partial_res.returncode != 0, f"expected fail-closed when shipped {leftover_user} hash remains"
+        assert "Refusing to start with shipped default credentials" in (partial_res.stderr + partial_res.stdout)
 
 
 @pytest.mark.capability("read_only_rootfs")
