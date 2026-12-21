@@ -89,7 +89,7 @@ if [ -z "${CONTAINER_NAME:-}" ]; then
   exit 1
 fi
 
-IMAGE_NAME="${IMAGE_NAME:-fuseki}"
+IMAGE_NAME="${IMAGE_NAME:-pgfuseki}"
 FUSEKI_PORT="${FUSEKI_PORT:-3030}"
 FUSEKI_ENDPOINT_HEALTH="${FUSEKI_ENDPOINT_HEALTH:-/\$/ping}"
 

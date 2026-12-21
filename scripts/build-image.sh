@@ -11,7 +11,7 @@ if [ -f "$ROOT_DIR/.env.build" ]; then
   source "$ROOT_DIR/.env.build"
   set +a
 fi
-IMAGE_NAME="${IMAGE_NAME:-fuseki}"
+IMAGE_NAME="${IMAGE_NAME:-pgfuseki}"
 IMAGE_TAG="${IMAGE_TAG:-dev}"
 IS_RELEASE="${RELEASE_BUILD:-false}"
 

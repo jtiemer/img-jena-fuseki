@@ -12,7 +12,7 @@ else
   exit 1
 fi
 
-IMAGE_NAME="${IMAGE_NAME:-fuseki}"
+IMAGE_NAME="${IMAGE_NAME:-pgfuseki}"
 
 # 2. Untag "dev-custom" if it exists
 echo "[Prune] Untagging 'dev-custom'..."

@@ -34,7 +34,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANAGE="$ROOT_DIR/scripts/manage-container.sh"
 TAG_ARG="${1:-}"
 
-IMAGE_NAME="${IMAGE_NAME:-fuseki}"
+IMAGE_NAME="${IMAGE_NAME:-pgfuseki}"
 
 # CONTAINER_NAME must match whatever manage-container.sh will resolve, so this
 # script's curl/exec calls hit the same container it creates.
