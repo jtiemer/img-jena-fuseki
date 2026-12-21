@@ -79,30 +79,35 @@ default credentials, pass `-e ALLOW_DEFAULT_CREDENTIALS=true` (or use `uv run pg
 
 ## Build from Source
 
-Development tooling uses [`uv`](https://docs.astral.sh/uv/) and the repo-local Python CLI (`uv run pgfuseki`).
+Development tooling uses [`uv`](https://docs.astral.sh/uv/) and the repo-local Python CLI (`pgfuseki`, short alias
+`pgf`). Running `uv sync --group dev` installs both into `.venv/bin/`; activate with `source .venv/bin/activate` to
+run `pgf` / `pgfuseki` directly without `uv run` (or run `uv run pgf ...` / `uv run pgfuseki ...`).
+
 Builds are deterministic by default: `FUSEKI_VERSION` and both Apache SHA-512 checksums are pinned in
 [fuseki-versions.env](fuseki-versions.env) (mirrored in [Dockerfile](Dockerfile), with automatic
-`archive.apache.org` fallback). `pgfuseki image build` tags clean `v<version>` release checkouts as
+`archive.apache.org` fallback). `pgf image build` tags clean `v<version>` release checkouts as
 `pgfuseki:<version>` (and updates `pgfuseki:latest`), while untagged commits and dirty worktrees are tagged
 `pgfuseki:<version>-<sha>[-dirty]` without overwriting `:latest`. Check or bump the pinned Jena/Fuseki release with
-`uv run pgfuseki jena check` and `uv run pgfuseki jena bump [latest|<x.y.z>]`. Optional corporate proxy CA certificates
-go into `certs/` as PEM `.crt` files before building.
+`pgf jena check` and `pgf jena bump [latest|<x.y.z>]`. Optional corporate proxy CA certificates go into `certs/` as
+PEM `.crt` files before building.
 
 ```bash
 uv sync --group dev
-uv run pgfuseki image build
+source .venv/bin/activate
+pgf help
+pgf image build
 ```
 
 ## Run Locally
 
 ```bash
-uv run pgfuseki dev create
+pgf dev create
 ```
 
 Verify it is awake:
 
 ```bash
-uv run pgfuseki ping
+pgf ping
 ```
 
 ---

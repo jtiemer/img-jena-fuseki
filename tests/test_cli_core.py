@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import socket
+import stat
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from perfectly_good_fuseki import auth, cli, common, container, http_client, version
+from perfectly_good_fuseki import auth, cli, common, container, http_client, image, version
 
 
 def test_shiro1_sha256_hash_roundtrip_and_shipped_defaults() -> None:
@@ -89,8 +92,117 @@ def test_cli_version_json(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli.main(["version", "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["version"] == version.read_project_version(common.find_repo_root())
+    repo_root = common.find_repo_root()
+    assert payload["version"] == version.read_project_version(repo_root)
+    assert payload["image_tag"] == image.compute_image_tag(repo_root)
     assert payload["commit"]
+    assert payload["commit_timestamp"]
+
+
+def test_cli_help_overview_and_group_help(capsys: pytest.CaptureFixture[str]) -> None:
+    # Bare invocation and `help` print structured overview with pgf alias reference.
+    for argv in ([], ["help"]):
+        assert cli.main(argv) == 0
+        out = capsys.readouterr().out
+        assert "Alias: pgf" in out
+        assert "source .venv/bin/activate" in out
+        assert "pgf help <command>" in out
+
+    # `help <command>` prints that subcommand's help.
+    assert cli.main(["help", "image"]) == 0
+    assert "resolve-version" in capsys.readouterr().out
+
+    # Calling a command group without a subcommand prints that group's help.
+    assert cli.main(["dev"]) == 0
+    dev_out = capsys.readouterr().out
+    assert "upgrade" in dev_out and "delete" in dev_out
+
+    # Unknown help topic returns exit code 2.
+    assert cli.main(["help", "nonexistent"]) == 2
+    assert "unknown help topic" in capsys.readouterr().err
+
+
+def test_detect_pgf_alias_collision(tmp_path: Path) -> None:
+    own_bin = tmp_path / "venv" / "bin"
+    other_bin = tmp_path / "ext" / "bin"
+    own_bin.mkdir(parents=True)
+    other_bin.mkdir(parents=True)
+
+    own_pgf = own_bin / "pgf"
+    own_pgf.write_text("#!/bin/sh\n", encoding="utf-8")
+    own_pgf.chmod(own_pgf.stat().st_mode | stat.S_IXUSR)
+
+    # Only own venv has `pgf` -> no collision.
+    path_env = os.pathsep.join([str(own_bin), str(other_bin)])
+    assert cli.detect_pgf_alias_collision(path_env=path_env, venv_bin=own_bin) is None
+    assert "external 'pgf'" not in cli.format_overview_help(collision=None)
+
+    # External executable `pgf` on PATH -> collision reported.
+    ext_pgf = other_bin / "pgf"
+    ext_pgf.write_text("#!/bin/sh\n", encoding="utf-8")
+    ext_pgf.chmod(ext_pgf.stat().st_mode | stat.S_IXUSR)
+    found = cli.detect_pgf_alias_collision(path_env=path_env, venv_bin=own_bin)
+    assert found == ext_pgf
+    help_text = cli.format_overview_help(collision=found)
+    assert f"external 'pgf' found at {ext_pgf}" in help_text
+
+
+def _git_cmd(cwd: Path, *args: str) -> str:
+    res = subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
+    return res.stdout.strip()
+
+
+def test_version_info_variant_a_and_image_tag_parity(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_cmd(repo, "init", "-b", "main")
+    _git_cmd(repo, "config", "user.email", "test@example.com")
+    _git_cmd(repo, "config", "user.name", "Test User")
+    (repo / "config").mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (repo / "entrypoint.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "config" / "config.ttl").write_text("# cfg\n", encoding="utf-8")
+    (repo / ".cz.toml").write_text('[tool.commitizen]\nversion = "0.2.0"\n', encoding="utf-8")
+    _git_cmd(repo, "add", ".")
+    _git_cmd(repo, "commit", "-m", "chore: release 0.2.0")
+    sha0 = _git_cmd(repo, "rev-parse", "--short=7", "HEAD")
+    _git_cmd(repo, "tag", "v0.2.0")
+
+    # 1. Exact clean release tag -> bare version, 0 commits ahead, matches image.compute_image_tag.
+    info0 = version.get_version_info(repo)
+    assert info0.is_release is True
+    assert info0.image_tag == "0.2.0" == image.compute_image_tag(repo)
+    assert info0.commits_since_release == 0
+    assert info0.release_tag == "v0.2.0"
+    assert info0.release_commit == sha0
+    assert info0.commit_timestamp is not None
+    rendered0 = version.format_version(info0)
+    assert "pgfuseki 0.2.0" in rendered0
+    assert "(release; clean worktree)" in rendered0
+    assert f"at v0.2.0 ({sha0}) (0 commits ahead)" in rendered0
+
+    # 2. One commit ahead -> singular "1 commit ahead", exact image tag parity.
+    (repo / "Dockerfile").write_text("FROM scratch\n# c1\n", encoding="utf-8")
+    _git_cmd(repo, "commit", "-am", "feat: first commit after release")
+    sha1 = _git_cmd(repo, "rev-parse", "--short=7", "HEAD")
+    info1 = version.get_version_info(repo)
+    assert info1.is_release is False
+    assert info1.image_tag == f"0.2.0-{sha1}" == image.compute_image_tag(repo)
+    assert info1.commits_since_release == 1
+    assert f"1 commit ahead of v0.2.0 ({sha0})" in version.format_version(info1)
+
+    # 3. Two commits ahead + dirty worktree -> plural "2 commits ahead" + -dirty image tag parity.
+    (repo / "Dockerfile").write_text("FROM scratch\n# c2\n", encoding="utf-8")
+    _git_cmd(repo, "commit", "-am", "feat: second commit after release")
+    sha2 = _git_cmd(repo, "rev-parse", "--short=7", "HEAD")
+    (repo / "Dockerfile").write_text("FROM scratch\n# dirty\n", encoding="utf-8")
+    info2 = version.get_version_info(repo)
+    assert info2.dirty is True
+    assert info2.image_tag == f"0.2.0-{sha2}-dirty" == image.compute_image_tag(repo)
+    rendered2 = version.format_version(info2)
+    assert f"pgfuseki 0.2.0-{sha2}-dirty" in rendered2
+    assert "(unreleased; dirty worktree)" in rendered2
+    assert f"2 commits ahead of v0.2.0 ({sha0})" in rendered2
 
 
 def test_cli_auth_hash_password_stdin(
