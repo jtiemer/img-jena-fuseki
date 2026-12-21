@@ -1,12 +1,61 @@
-"""Baseline repository metadata and package smoke tests."""
+"""Fast offline smoke tests verifying repository scaffolding, configs, and metadata."""
 
+from __future__ import annotations
+
+import configparser
+import subprocess
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import yaml
+
 import perfectly_good_fuseki
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+
+REQUIRED_FILES = [
+    "README.md",
+    "Dockerfile",
+    "entrypoint.sh",
+    "config/config.ttl",
+    "config/shiro.ini",
+    "config/log4j2.xml",
+    "ci-tools.env",
+    "pyproject.toml",
+    "uv.lock",
+    ".cz.toml",
+    ".pre-commit-config.yaml",
+    ".editorconfig",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".github/dependabot.yml",
+    ".github/CODEOWNERS",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "docs/architecture/overview.md",
+    "docs/development/guide.md",
+    "docs/operations/operations.md",
+    "docs/operations/runbook.md",
+    "tests/capabilities.yaml",
+]
+
+
+def test_required_repository_files_exist() -> None:
+    missing = [rel for rel in REQUIRED_FILES if not (ROOT_DIR / rel).is_file()]
+    assert not missing, f"Missing required repository files: {missing}"
+
+
+def test_only_entrypoint_is_shell_script_and_valid_posix_sh() -> None:
+    shell_files = [
+        p.relative_to(ROOT_DIR).as_posix()
+        for p in ROOT_DIR.rglob("*.sh")
+        if not any(part in {".git", ".venv"} for part in p.parts)
+    ]
+    assert shell_files == ["entrypoint.sh"], f"Unexpected shell scripts remain: {shell_files}"
+    res = subprocess.run(["sh", "-n", str(ROOT_DIR / "entrypoint.sh")], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"entrypoint.sh syntax check failed: {res.stderr}"
 
 
 def test_version_matches_metadata() -> None:
@@ -28,3 +77,28 @@ def test_log4j2_console_json_encodes_throwables() -> None:
     assert console_json.attrib.get("alwaysWriteExceptions") == "false"
     pattern = console_json.attrib.get("pattern", "")
     assert '"exception":"%enc{%throwable}{JSON}"' in pattern
+
+
+def test_config_files_are_well_formed() -> None:
+    # shiro.ini structure
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(ROOT_DIR / "config" / "shiro.ini", encoding="utf-8")
+    for section in ("main", "users", "roles", "urls"):
+        assert parser.has_section(section), f"config/shiro.ini missing [{section}]"
+
+    # config.ttl key declarations
+    ttl = (ROOT_DIR / "config" / "config.ttl").read_text(encoding="utf-8")
+    assert "text:TextDataset" in ttl
+    assert 'fuseki:name "get"' in ttl
+    assert 'fuseki:name "data"' in ttl
+
+    # YAML configs parse cleanly
+    for rel in (
+        ".pre-commit-config.yaml",
+        ".github/dependabot.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "tests/capabilities.yaml",
+    ):
+        loaded = yaml.safe_load((ROOT_DIR / rel).read_text(encoding="utf-8"))
+        assert isinstance(loaded, dict), f"{rel} did not parse as a YAML mapping"

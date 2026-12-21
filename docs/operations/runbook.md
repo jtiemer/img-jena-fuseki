@@ -4,12 +4,12 @@ Step-by-step procedures for local development, testing, and data management.
 
 ## Local Setup
 
-### 1. Validate scaffolding
+### 1. Validate scaffolding & unit tests
 
-Checks file presence, shell syntax, and (optionally) `shellcheck`/`shfmt`:
+Runs offline file, config, `entrypoint.sh` syntax, and Python CLI checks:
 
 ```bash
-bash tests/smoke_test.sh
+uv run pytest -v
 ```
 
 ### 2. Build image
@@ -91,15 +91,16 @@ Expected: `Test Item` still returned, none the worse for the interruption.
 
 ## Integration Tests
 
-Run the full integration test suite (builds image, creates test container, runs all checks, cleans up):
+Run the full container integration test suite (auto-builds `pgfuseki:<version>-test` if absent, runs all OCI contract,
+security, RDF/Lucene/GSP/SHACL, persistence, CLI, and JSON logging checks, and tears down isolated containers/volumes):
 
 ```bash
-uv run pgfuseki image build --for-tests
-bash tests/integration_test.sh
+uv run pytest -m integration -v
 ```
 
-Test coverage: SPARQL query/update, named-graph isolation, Lucene search, GSP read/write, SHACL validation, restart
-persistence, Jena CLI offline query, config mount override.
+Test coverage: OCI image contract, RBAC & fail-closed credentials, SPARQL query/update, named-graph isolation, Lucene
+search (`text` and `text_long`), GSP read/write, SHACL validation, restart persistence, Jena CLI offline query,
+config mount override, and `ConsoleJson` Java exception encoding.
 
 ---
 

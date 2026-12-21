@@ -36,7 +36,6 @@ __pycache__/
 target/
 build/
 dist/
-.manage-container-test.state
 .fuseki-config-*/
 
 # Certificates (never commit local/corporate CA certs)
