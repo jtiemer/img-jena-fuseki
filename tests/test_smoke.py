@@ -192,3 +192,4 @@ def test_release_workflow_enforces_immutable_multiarch_ghcr_publish_and_least_pr
     assert "index .RepoDigests 0" not in raw
     assert "actions/attest-build-provenance@" in raw
     assert "docker/login-action@" in raw
+    assert '--title "pgfuseki ${TAG}"' in raw
