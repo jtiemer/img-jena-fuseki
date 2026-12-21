@@ -171,7 +171,7 @@ resolve_latest_dev_tag() {
   tag=$(latest_dev_tag)
   if [[ -z "$tag" ]]; then
     echo "[Manage] No local dev image tag for '${IMAGE_NAME}' found; building one..." >&2
-    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" uv run pgfuseki image build
     tag=$(latest_dev_tag)
   fi
   if [[ -z "$tag" ]]; then
@@ -187,7 +187,7 @@ resolve_latest_test_tag() {
   tag=$(latest_tag_matching '*-test')
   if [[ -z "$tag" ]]; then
     echo "[Manage] No local image tag matching '${IMAGE_NAME}:*-test' found; building one..." >&2
-    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" FOR_TESTS=true bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" uv run pgfuseki image build --for-tests
     tag=$(latest_tag_matching '*-test')
   fi
   if [[ -z "$tag" ]]; then
@@ -225,9 +225,9 @@ ensure_image() {
   fi
   echo "[Manage] Image '$image' not found locally; building it..."
   if [[ "$suffix" == "test" ]]; then
-    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" FOR_TESTS=true IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" uv run pgfuseki image build --for-tests --tag "$tag"
   else
-    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" uv run pgfuseki image build --tag "$tag"
   fi
   if ! "$ENGINE" image inspect "$image" >/dev/null 2>&1; then
     echo "ERROR: build completed but image '$image' is still not available locally." >&2

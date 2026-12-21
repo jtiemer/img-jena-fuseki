@@ -18,6 +18,7 @@ from perfectly_good_fuseki.common import (
 )
 from perfectly_good_fuseki.container import set_runtime_override
 from perfectly_good_fuseki.http_client import ping_fuseki, wait_for_healthy
+from perfectly_good_fuseki.image import build_image, prune_images, resolve_latest_fuseki_version
 from perfectly_good_fuseki.style import status_badge
 from perfectly_good_fuseki.version import format_version, get_version_info
 
@@ -74,6 +75,30 @@ def _cmd_auth_hash_password(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_image_build(args: argparse.Namespace) -> int:
+    build_image(
+        image_name=args.image_name,
+        tag=args.tag,
+        release=args.release,
+        for_tests=args.for_tests,
+        fuseki_version=args.fuseki_version,
+        jena_cli_version=args.jena_cli_version,
+        runtime=args.runtime,
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+def _cmd_image_prune(args: argparse.Namespace) -> int:
+    prune_images(runtime=args.runtime, dry_run=args.dry_run)
+    return 0
+
+
+def _cmd_image_resolve_version(_args: argparse.Namespace) -> int:
+    print(resolve_latest_fuseki_version())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pgfuseki",
@@ -124,6 +149,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_hash.add_argument("--password-stdin", action="store_true", help="Read password from stdin instead of prompt.")
     p_hash.set_defaults(handler=_cmd_auth_hash_password)
+
+    # image
+    p_image = subparsers.add_parser("image", help="Build and prune local container images.")
+    image_sub = p_image.add_subparsers(dest="image_command")
+
+    p_build = image_sub.add_parser("build", help="Build the container image from Dockerfile.")
+    p_build.add_argument("-r", "--release", action="store_true", help="Tag image with exact project version.")
+    p_build.add_argument("--for-tests", action="store_true", help="Tag image as <version>-test.")
+    p_build.add_argument("--tag", default=None, help="Explicit image tag override.")
+    p_build.add_argument("--image-name", default=None, help="Image name override (default: pgfuseki).")
+    p_build.add_argument("--fuseki-version", default=None, help="Pin Apache Jena Fuseki version.")
+    p_build.add_argument("--jena-cli-version", default=None, help="Pin Apache Jena CLI tools version.")
+    p_build.add_argument("--dry-run", action="store_true", help="Print build commands without executing.")
+    p_build.set_defaults(handler=_cmd_image_build)
+
+    p_prune = image_sub.add_parser("prune", help="Remove dangling (untagged) local container images.")
+    p_prune.add_argument("--dry-run", action="store_true", help="Print prune commands without executing.")
+    p_prune.set_defaults(handler=_cmd_image_prune)
+
+    p_resver = image_sub.add_parser("resolve-version", help="Print latest stable Fuseki version from Maven/Apache.")
+    p_resver.set_defaults(handler=_cmd_image_resolve_version)
 
     return parser
 
