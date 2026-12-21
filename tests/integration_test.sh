@@ -473,6 +473,7 @@ EOF
   --read-only \
   --tmpfs /fuseki/run:mode=1777 \
   --tmpfs /tmp:mode=1777 \
+  -e "JVM_ARGS=-Dlog.appender=ConsoleJson -Xms512m -Xmx1g" \
   -p "${FUSEKI_PORT}:3030" \
   -v "${MOCK_CONFIG_DIR}:/fuseki/config:ro" \
   -v "${OVERRIDE_VOLUME}:/fuseki/data" \
@@ -494,12 +495,84 @@ if wait_healthy; then
     echo "=== Override Container Logs ==="
     "$ENGINE" logs "$OVERRIDE_NAME" || true
   fi
+
+  # ── 15b. Structured JSON logging (ConsoleJson) parses cleanly line-by-line ──
+  JSON_LOGS=$("$ENGINE" logs "$OVERRIDE_NAME" 2>/dev/null || true)
+  if printf '%s\n' "$JSON_LOGS" | python3 -c '
+import json, sys
+lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+assert lines, "expected at least one ConsoleJson log line"
+for i, line in enumerate(lines, 1):
+    obj = json.loads(line)
+    for key in ("time", "level", "thread", "logger", "message", "exception"):
+        assert key in obj, f"line {i} missing key {key!r}"
+'; then
+    pass "ConsoleJson normal startup/request logs parse as valid single-line JSON"
+  else
+    fail "ConsoleJson normal logs contained invalid JSON (logs: ${JSON_LOGS})"
+  fi
 else
   fail "override container failed to become healthy"
 fi
 
 "$ENGINE" rm -f "$OVERRIDE_NAME" >/dev/null 2>&1 || true
 "$ENGINE" volume rm -f "$OVERRIDE_VOLUME" >/dev/null 2>&1 || true
+
+# ── 15c. ConsoleJson encodes Java exceptions as valid single-line JSON ───────
+# Compile a minimal SLF4J probe against the image's fuseki-server.jar and run
+# it inside the image with /fuseki/config/log4j2.xml and ConsoleJson enabled,
+# proving real multiline Java stack traces stay valid single-line JSON.
+if command -v javac >/dev/null 2>&1; then
+  PROBE_DIR="${MOCK_CONFIG_DIR}/probe"
+  mkdir -p "$PROBE_DIR"
+  "$ENGINE" run --rm --entrypoint cat "$RESOLVED_IMAGE" /fuseki/app/fuseki-server.jar > "${PROBE_DIR}/fuseki-server.jar"
+  cat << 'EOF' > "${PROBE_DIR}/JsonExceptionProbe.java"
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class JsonExceptionProbe {
+  public static void main(String[] args) {
+    Logger log = LoggerFactory.getLogger("test.json.exception");
+    log.error("synthetic failure", new RuntimeException("boom\n\"quoted\""));
+  }
+}
+EOF
+  javac --release 17 -cp "${PROBE_DIR}/fuseki-server.jar" -d "$PROBE_DIR" "${PROBE_DIR}/JsonExceptionProbe.java"
+  rm -f "${PROBE_DIR}/fuseki-server.jar"
+  chmod 755 "$PROBE_DIR"
+  chmod 644 "${PROBE_DIR}/JsonExceptionProbe.class"
+
+  JSON_EXC_LOGS=$("$ENGINE" run --rm --read-only \
+    --tmpfs /tmp:mode=1777 \
+    --entrypoint /custom-jre/bin/java \
+    -v "${PROBE_DIR}:/probe:ro" \
+    "$RESOLVED_IMAGE" \
+    -Dlog4j.configurationFile=/fuseki/config/log4j2.xml \
+    -Dlog.appender=ConsoleJson \
+    -cp /probe:/fuseki/app/fuseki-server.jar \
+    JsonExceptionProbe 2>/dev/null)
+
+  if printf '%s\n' "$JSON_EXC_LOGS" | python3 -c '
+import json, sys
+lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+assert lines, "expected ConsoleJson output from JsonExceptionProbe"
+parsed = [json.loads(line) for line in lines]
+matches = [
+    obj for obj in parsed
+    if obj.get("message") == "synthetic failure"
+    and "RuntimeException" in obj.get("exception", "")
+    and "JsonExceptionProbe.main" in obj.get("exception", "")
+]
+assert matches, f"expected encoded exception stack trace in JSON log: {parsed}"
+'; then
+    pass "ConsoleJson encodes Java exception stack traces into valid single-line JSON"
+  else
+    fail "ConsoleJson exception log verification failed (logs: ${JSON_EXC_LOGS})"
+  fi
+else
+  echo "  SKIP  javac not available on host; skipping ConsoleJson Java exception probe"
+fi
+
 rm -rf "$MOCK_CONFIG_DIR"
 MOCK_CONFIG_DIR=""
 
