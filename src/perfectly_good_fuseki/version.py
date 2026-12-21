@@ -88,6 +88,17 @@ def short_commit_sha(repo_root: Path) -> str:
     return sha if sha else "unknown"
 
 
+def full_commit_sha(repo_root: Path) -> str:
+    """Return the full 40-char commit hash for `HEAD`, or `'unknown'` outside a git repo."""
+    sha = _run_git(["rev-parse", "HEAD"], repo_root)
+    return sha if sha else "unknown"
+
+
+def commit_timestamp_utc(repo_root: Path) -> str | None:
+    """Return the RFC 3339 UTC timestamp for `HEAD`, or `None` outside a git repo."""
+    return _run_git(["show", "-s", "--format=%cI", "HEAD"], repo_root) or None
+
+
 def is_clean_worktree(repo_root: Path) -> bool:
     """Return True when tracked files and image-build inputs have no uncommitted changes."""
     tracked = _run_git_proc(repo_root, "status", "--porcelain", "--untracked-files=no")

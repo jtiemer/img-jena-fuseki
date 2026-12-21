@@ -6,17 +6,23 @@ updates:
     schedule:
       interval: "weekly"
     target-branch: "main"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       github-actions:
         patterns:
           - "*"
 
-  # Maintain Dockerfile base images
+  # Maintain Dockerfile base images (multi-arch digest-pinned; triggers SemVer patch releases)
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
     target-branch: "main"
+    commit-message:
+      prefix: "fix"
+      include: "scope"
     groups:
       docker-base-images:
         patterns:
@@ -28,6 +34,9 @@ updates:
     schedule:
       interval: "weekly"
     target-branch: "main"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       python-dependencies:
         patterns:

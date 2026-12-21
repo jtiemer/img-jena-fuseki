@@ -117,8 +117,10 @@ def test_fuseki_versions_env_matches_dockerfile_defaults() -> None:
     assert f"ARG JENA_CLI_SHA512={pinned.jena_cli_sha512}" in dockerfile
 
 
-def test_dockerfile_uses_fully_qualified_base_images() -> None:
-    """Every FROM line in Dockerfile must specify a registry domain (Podman short-name safety)."""
+def test_dockerfile_uses_fully_qualified_digest_pinned_base_images() -> None:
+    """Every FROM line in Dockerfile must be fully qualified and pinned to a 64-hex @sha256 digest."""
+    import re
+
     dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
     from_lines = [line.strip() for line in dockerfile.splitlines() if line.strip().upper().startswith("FROM ")]
     assert from_lines, "Dockerfile must declare at least one FROM stage"
@@ -128,6 +130,31 @@ def test_dockerfile_uses_fully_qualified_base_images() -> None:
         assert "/" in image_ref and ("." in registry or ":" in registry), (
             f"Unqualified base image reference in Dockerfile (breaks Podman without registries.conf): {line!r}"
         )
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image_ref), (
+            f"Base image in Dockerfile must pin a multi-arch @sha256 digest: {line!r}"
+        )
+
+
+def test_dockerfile_declares_oci_labels_healthcheck_and_container_jvm_defaults() -> None:
+    """Dockerfile and entrypoint.sh must declare OCI labels, /$/ping HEALTHCHECK, and cgroup-aware JVM_ARGS."""
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    entrypoint = (ROOT_DIR / "entrypoint.sh").read_text(encoding="utf-8")
+
+    for label in (
+        'org.opencontainers.image.title="perfectly-good-fuseki"',
+        'org.opencontainers.image.source="${IMAGE_SOURCE}"',
+        'org.opencontainers.image.licenses="Apache-2.0"',
+        'org.opencontainers.image.version="${IMAGE_VERSION}"',
+        'org.opencontainers.image.revision="${IMAGE_REVISION}"',
+        'io.github.jtiemer.fuseki.version="${FUSEKI_VERSION}"',
+    ):
+        assert label in dockerfile, f"Missing expected OCI label in Dockerfile: {label}"
+
+    assert "HEALTHCHECK " in dockerfile and "/$/ping" in dockerfile
+    for text in (dockerfile, entrypoint):
+        assert "-XX:InitialRAMPercentage=25.0" in text
+        assert "-XX:MaxRAMPercentage=75.0" in text
+        assert "-Xms512m" not in text and "-Xmx1g" not in text
 
 
 def test_ci_tools_env_pins_amd64_and_arm64_checksums() -> None:
