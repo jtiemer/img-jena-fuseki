@@ -45,8 +45,9 @@ Configuration: `.env.build` sets `FUSEKI_VERSION` and `JENA_CLI_TOOLS_VERSION`.
 - **`test`**: disposable container with a unique hash suffix. Dedicated data volume per instance. Concurrent instances
   tracked in `.manage-container-test.state`. Every invocation sweeps and deletes untracked test containers/volumes.
 - Both use read-only root filesystem with `/fuseki/run` and `/tmp` on `tmpfs`.
-- `create`/`upgrade` accept an optional `[tag]`. Without one, `dev` defaults to the newest local `*-dev` tag; `test`
-  defaults to `latest`. `IMAGE_TAG` env var overrides both.
+- `create`/`upgrade` accept an optional `[tag]`. Without one, `dev` defaults to the newest local non-test build tag
+  (`<version>-<commit-sha>`), and `test` defaults to the newest local `*-test` tag (building one if absent).
+  `IMAGE_TAG` env var overrides both.
 - `upgrade` targets dev only (test containers are recreated via `create test`).
 - Port auto-resolution: increments past occupied ports.
 

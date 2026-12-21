@@ -155,17 +155,27 @@ latest_tag_matching() {
     | sort -r | head -n1 | cut -d'|' -f2
 }
 
-# Resolve the newest local "<version>-dev" tag, building one if none exists.
+# Return the newest local non-test build tag for "${IMAGE_NAME}" (by creation
+# time), excluding "*-test", floating "latest", and "<none>". Matches default
+# builds ("<version>-<commit-sha>"), release tags ("<version>"), and "*-dev".
+latest_dev_tag() {
+  "$ENGINE" images --format '{{.CreatedAt}}|{{.Tag}}' --filter "reference=${IMAGE_NAME}:*" 2>/dev/null \
+    | awk -F'|' '$2 != "" && $2 != "<none>" && $2 != "latest" && $2 !~ /-test$/ { print }' \
+    | sort -r | head -n1 | cut -d'|' -f2
+}
+
+# Resolve the newest local dev build tag (e.g. "<version>-<commit-sha>"),
+# building one if none exists.
 resolve_latest_dev_tag() {
   local tag
-  tag=$(latest_tag_matching '*-dev')
+  tag=$(latest_dev_tag)
   if [[ -z "$tag" ]]; then
-    echo "[Manage] No local image tag matching '${IMAGE_NAME}:*-dev' found; building one..." >&2
-    bash "$ROOT_DIR/scripts/build-image.sh"
-    tag=$(latest_tag_matching '*-dev')
+    echo "[Manage] No local dev image tag for '${IMAGE_NAME}' found; building one..." >&2
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" bash "$ROOT_DIR/scripts/build-image.sh"
+    tag=$(latest_dev_tag)
   fi
   if [[ -z "$tag" ]]; then
-    echo "ERROR: build completed but no '${IMAGE_NAME}:*-dev' image tag was produced." >&2
+    echo "ERROR: build completed but no dev image tag for '${IMAGE_NAME}' was produced." >&2
     exit 1
   fi
   printf '%s' "$tag"
@@ -177,7 +187,7 @@ resolve_latest_test_tag() {
   tag=$(latest_tag_matching '*-test')
   if [[ -z "$tag" ]]; then
     echo "[Manage] No local image tag matching '${IMAGE_NAME}:*-test' found; building one..." >&2
-    FOR_TESTS=true bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" FOR_TESTS=true bash "$ROOT_DIR/scripts/build-image.sh"
     tag=$(latest_tag_matching '*-test')
   fi
   if [[ -z "$tag" ]]; then
@@ -188,8 +198,9 @@ resolve_latest_test_tag() {
 }
 
 # Resolve the image tag to use for $1 (dev|test): explicit CLI tag argument >
-# IMAGE_TAG environment override > suffix-based default (newest local
-# "*-dev"/"*-test" tag, building one if none exists).
+# IMAGE_TAG environment override > suffix-based default (newest local dev
+# build tag "<version>-<commit-sha>" for dev, or "*-test" for test, building
+# one if none exists).
 resolve_tag() {
   if [[ -n "$TAG_OVERRIDE" ]]; then
     printf '%s' "$TAG_OVERRIDE"
@@ -214,9 +225,9 @@ ensure_image() {
   fi
   echo "[Manage] Image '$image' not found locally; building it..."
   if [[ "$suffix" == "test" ]]; then
-    FOR_TESTS=true IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" FOR_TESTS=true IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
   else
-    IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
+    ENGINE="$ENGINE" IMAGE_NAME="$IMAGE_NAME" IMAGE_TAG="$tag" bash "$ROOT_DIR/scripts/build-image.sh"
   fi
   if ! "$ENGINE" image inspect "$image" >/dev/null 2>&1; then
     echo "ERROR: build completed but image '$image' is still not available locally." >&2
