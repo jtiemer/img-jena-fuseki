@@ -25,17 +25,18 @@ The image ships with:
 * Lucene fulltext search on `rdfs:label`, `skos:prefLabel`, `skos:altLabel` (field `text`) and `rdfs:comment`,
   `skos:definition` (field `text_long`)
 * HTTP API endpoints (port 3030, Basic Auth required unless noted):
-    * SPARQL 1.1 Query: `/default/query` (`admin`, `reader`)
-    * SPARQL 1.1 Update: `/default/update` (`admin` only)
-    * SHACL Validation: `/default/shacl` (`admin`, `reader`)
-    * Graph Store Protocol (read-only): `/default/get` (`admin`, `reader`)
-    * Graph Store Protocol (read/write): `/default/data` (`admin` only)
+    * SPARQL 1.1 Query: `/default/query` (`admin`, `rw_user`, `ro_user`)
+    * SPARQL 1.1 Update: `/default/update` (`admin`, `rw_user`)
+    * SHACL Validation: `/default/shacl` (`admin`, `rw_user`, `ro_user`)
+    * Graph Store Protocol (read-only): `/default/get` (`admin`, `rw_user`, `ro_user`)
+    * Graph Store Protocol (read/write): `/default/data` (`admin`, `rw_user`)
     * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
     * Server Info & Admin: `/$/server`, `/$/**` (`admin` only)
 * Default users (`config/shiro.ini`, salted 500,000-iteration SHA-256 via Shiro `PasswordMatcher`; blocked at startup
   unless `ALLOW_DEFAULT_CREDENTIALS=true` is explicitly set for local development):
-    * `admin` / `change-me` (unrestricted)
-    * `reader` / `change-me` (read-only: query, GSP read, SHACL validation)
+    * `admin` / `change-me` (unrestricted: server admin + dataset read/write)
+    * `rw_user` / `change-me` (dataset read/write: query, update, GSP read/write, SHACL; no `/$/**` admin access)
+    * `ro_user` / `change-me` (dataset read-only: query, GSP read, SHACL validation)
 * Console and structured JSON logging via log4j2 (`Console` plain text and `ConsoleJson` single-line JSON)
 * Security defaults:
     * Read-only root filesystem (`--read-only`)

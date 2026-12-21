@@ -53,15 +53,17 @@ restore tooling is tracked in issues `#31` and `#32`.
 |---|---|
 | `/$/ping` | Anonymous |
 | `/$/**` (including `/$/server`, `/$/datasets`, `/$/stats`) | HTTP Basic Auth (`admin` role) |
-| `/*/query`, `/*/get`, `/*/shacl` | HTTP Basic Auth (`read` or `admin` role) |
-| `/*/update`, `/*/data`, `/**` | HTTP Basic Auth (`admin` role) |
+| `/*/query`, `/*/get`, `/*/shacl` | HTTP Basic Auth (`read`, `write`, or `admin` role) |
+| `/*/update`, `/*/data` | HTTP Basic Auth (`write` or `admin` role) |
+| `/**` | HTTP Basic Auth (`admin` role) |
 
 Default users:
 
 | User | Password | Role |
 |---|---|---|
-| `admin` | `change-me` | Full access (`*`) |
-| `reader` | `change-me` | Read-only (`sparql:query`, `gsp:read`, `shacl:validate`) |
+| `admin` | `change-me` | Full access (`*`: server admin + dataset read/write) |
+| `rw_user` | `change-me` | Dataset read/write (`sparql:query`, `sparql:update`, `gsp:read`, `gsp:write`, `shacl:validate`) |
+| `ro_user` | `change-me` | Dataset read-only (`sparql:query`, `gsp:read`, `shacl:validate`) |
 
 **Fail-closed startup guard**: the container refuses to start if `shiro.ini` still contains the shipped development
 hashes (`change-me`). For local development only, opt in explicitly with `-e ALLOW_DEFAULT_CREDENTIALS=true`.
