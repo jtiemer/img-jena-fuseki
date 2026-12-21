@@ -1,4 +1,4 @@
-# Apache Jena/Fuseki Database Service (container image)
+# perfectly good fuseki
 
 [![CI/CD Pipeline](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml)
 [![Upstream Jena Check](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml/badge.svg)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml)
@@ -7,7 +7,7 @@
 [![Python](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjtiemer%2Fperfectly-good-fuseki%2Fmain%2Fpyproject.toml&query=%24.project.requires-python&label=Python&color=3776AB)](pyproject.toml)
 [![License](https://img.shields.io/github/license/jtiemer/perfectly-good-fuseki)](LICENSE)
 
-> **It wears a shirt and a tie. Clearly, it must be enterprise-grade.**
+> **It wears a shirt and a tie. Clearly, it must be enterprise-grade!**
 >
 > Is this the best Fuseki image since sliced bread? No. Can it tie its own shoelaces? Also no. Does it look respectable
 > with its shirt and tie? Strictly speaking, no, but to the casual observer it will totally pass as a professional,
