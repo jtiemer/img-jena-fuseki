@@ -15,10 +15,9 @@ Guidelines for developing and contributing to this repository.
 | Directory | Contents |
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
-| `scripts/` | Build (`build-image.sh`), container lifecycle (`manage-container.sh`), image cleanup (`prune-images.sh`), release tagging (`tag-release.sh`) |
-| `scripts/hooks/` | Pre-push hook: `reject-protected-branch-push.sh` |
-| `pipelines/` | Data backup (`backup.sh`) and restore (`restore.sh`) |
-| `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`) |
+| `scripts/` | Build (`build-image.sh`), container lifecycle (`manage-container.sh`), image cleanup (`prune-images.sh`) |
+| `src/` | Python development tooling (`perfectly_good_fuseki`) |
+| `tests/` | Smoke test (`smoke_test.sh`), integration test (`integration_test.sh`), `pytest` unit suite |
 | `docs/` | Architecture overview, development guide, operations guide, runbook |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
@@ -70,9 +69,8 @@ Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_V
 Configured in `.pre-commit-config.yaml`. Install:
 
 ```bash
-pre-commit install
-pre-commit install --hook-type commit-msg
-pre-commit install --hook-type pre-push
+uv run pre-commit install
+uv run pre-commit install --hook-type commit-msg
 ```
 
 ### Hooks
@@ -89,7 +87,6 @@ pre-commit install --hook-type pre-push
 | `shfmt` | `commit` | Shell script formatting (`-i 2 -ci`) |
 | `hadolint` | `commit` | Dockerfile linting |
 | `commitizen` | `commit-msg` | Conventional Commits validation |
-| `reject-protected-branch-push` | `pre-push` | Blocks direct pushes from `main` |
 | `local-trivy-config` | `manual` | Opt-in Trivy config scan (`CRITICAL`/`HIGH`) |
 
 ## CI/CD Pipeline
@@ -97,17 +94,19 @@ pre-commit install --hook-type pre-push
 GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into `main`, pushes to `main`, and manual
 `workflow_dispatch` triggers with least-privilege permissions (`contents: read` by default):
 
-1. **Secret Scan** — checks out full git history (`fetch-depth: 0`) and runs Gitleaks across commit history.
-2. **Static Checks** — syncs the locked `uv` dev environment (`pyproject.toml`/`uv.lock`), installs checksum-verified
-   Hadolint/Trivy (`ci-tools.env`), and runs `pre-commit run --all-files`, `ruff`, `ty`, `pytest`, `trivy config`
-   (`CRITICAL`/`HIGH`), and `tests/smoke_test.sh`.
-3. **Build Image** — builds `fuseki:${GITHUB_SHA}` once and exports it as a short-lived workflow artifact.
-4. **Vulnerability Scan** — scans the exported image artifact with checksummed Trivy (`CRITICAL`/`HIGH`, ignoring unfixed).
-5. **Integration Tests** — loads the same exported image artifact and runs `tests/integration_test.sh`.
-6. **Release Tag** (push to `main` only, `contents: write`) — runs `scripts/tag-release.sh` after all verification gates
-   pass; creates and pushes `v<version>` only when `.cz.toml` was bumped.
+1. **Secret Scan** (all triggers) — checks out full git history (`fetch-depth: 0`) and runs Gitleaks across commit
+   history.
+2. **Static Checks** (all triggers) — verifies PR version bumps against `origin/main`, syncs the locked `uv` dev
+   environment (`pyproject.toml`/`uv.lock`), installs checksum-verified Hadolint/Trivy (`ci-tools.env`), and runs
+   `pre-commit run --all-files`, `ruff`, `ty`, `pytest`, `trivy config` (`CRITICAL`/`HIGH`), and `tests/smoke_test.sh`.
+3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once and exports
+   it as a short-lived workflow artifact.
+4. **Vulnerability Scan** (`push` to `main` and `workflow_dispatch` only) — scans the exported image artifact with
+   checksummed Trivy (`CRITICAL`/`HIGH`, ignoring unfixed).
+5. **Integration Tests** (`push` to `main` and `workflow_dispatch` only) — loads the same exported image artifact and
+   runs `tests/integration_test.sh`.
 
-GitHub Release publishing is handled by `.github/workflows/release.yml` on `v*` tag pushes or manual
+GitHub Release publishing is handled manually via `.github/workflows/release.yml` on `v*` tag pushes or
 `workflow_dispatch`: it verifies the tag matches `.cz.toml` and `pyproject.toml`, builds a source archive with
 `SHA256SUMS.txt`, and publishes the GitHub Release via `gh release create --generate-notes`.
 
@@ -119,7 +118,6 @@ in `ci-tools.env`.
 
 ## Version Management
 
-- Version tracked in `.cz.toml` (`[tool.commitizen] version`).
-- Release versions are bumped intentionally via `cz bump` (Commitizen) in a PR; routine PRs do not require a bump.
-- `scripts/tag-release.sh` creates and pushes `v<version>` on `main` or `release/*` when the version increased, and exits
-  cleanly without tagging when unchanged.
+- Version is tracked in `.cz.toml` (`[tool.commitizen] version`) and mirrored in `pyproject.toml` (`[project] version`).
+- Every PR into `main` bumps the version (at least patch), enforced by CI's `Verify PR Version Bump` step.
+- Releases and `v<version>` git tags are created explicitly on demand—never automatically on merge.

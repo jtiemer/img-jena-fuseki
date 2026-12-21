@@ -12,8 +12,9 @@ are an AI/LLM agent, refrain from opening pull requests or issues directly unles
 This repository uses **Trunk-Based Development** targeting `main`:
 
 - Branch off `main` and open a pull request directly into `main`.
-- Prefer conventional branch prefixes (`feat/`, `fix/`, `chore/`, `refactor/`, `docs/`, `test/`, `ci/`, `build/`).
-- **Direct pushes to `main` are prohibited** (enforced by a GitHub Ruleset on `main` and a local `pre-push` hook).
+- Prefer conventional branch prefixes referencing the issue (`feat/<issue>-<slug>`, `fix/<issue>-<slug>`,
+  `chore/<issue>-<slug>`, `refactor/<issue>-<slug>`, `docs/<issue>-<slug>`).
+- **Direct pushes to `main` are prohibited** (enforced by a GitHub Ruleset on `main` and local `no-commit-to-branch`).
 - Merged PR branches are deleted automatically.
 
 ## Commit Message Conventions
@@ -38,15 +39,17 @@ Commitizen validates commit messages locally (`commit-msg` hook) and manages ver
 
 ## Releases & Version Bumps
 
-Routine PRs (fixes, chores, docs, Dependabot updates) do **not** require a version bump. When cutting a release, bump
-the version in `.cz.toml` via Commitizen:
+Every pull request into `main` must bump the version (at least a patch bump) in both `.cz.toml` and `pyproject.toml`
+(enforced by CI, excluding automated Dependabot PRs):
 
 ```bash
-cz bump --increment PATCH   # or MINOR / MAJOR
+uv run cz bump --increment PATCH --files-only   # or MINOR / MAJOR
+uv lock
 ```
 
-When a PR with an incremented `.cz.toml` version merges into `main`, CI automatically creates and pushes the `v<version>`
-tag via `scripts/tag-release.sh` after all verification gates pass. Non-release merges skip tagging cleanly.
+Git tags (`v<version>`) and GitHub Releases are **not** created automatically on merge. When cutting an explicit
+release, tag the target commit on `main` and publish via `.github/workflows/release.yml` (`workflow_dispatch` or `v*`
+tag push).
 
 ## Code Quality (Local Setup)
 
@@ -56,14 +59,12 @@ Install the locked development environment via `uv` and enable the Git hooks:
 uv sync --group dev
 uv run pre-commit install
 uv run pre-commit install --hook-type commit-msg
-uv run pre-commit install --hook-type pre-push
 ```
 
 - **Commit stage (fast, blocking):** file hygiene, XML/YAML/TOML/JSON syntax, large-file & key checks,
   `no-commit-to-branch` (`main`), `no-local-home-paths`, `uv-lock`, `ruff`, `ty`, `shellcheck`, `shfmt`, `hadolint`,
   `gitleaks`.
 - **Commit-msg stage (blocking):** `commitizen` Conventional Commits validation.
-- **Pre-push stage (blocking):** `reject-protected-branch-push` prevents accidental pushes from `main`.
 - **Manual stage (opt-in):** `uv run pre-commit run --hook-stage manual local-trivy-config --all-files`.
 
 Run all static hooks across the repository:
@@ -92,5 +93,6 @@ Before opening a pull request into `main`, verify locally:
    bash tests/integration_test.sh
    ```
 
-The CI pipeline enforces **Secret Scan (gitleaks)**, **Static Checks**, **Build Image**, **Vulnerability Scan**, and
-**Integration Tests** as required status checks on `main`.
+Pull requests into `main` enforce **Secret Scan (gitleaks)** and **Static Checks** (including the PR version-bump
+check). After merging into `main`, CI runs **Build Image**, **Vulnerability Scan**, and **Integration Tests** (also
+available on demand via `workflow_dispatch`). Always verify image builds and integration tests locally before merging.

@@ -32,47 +32,18 @@ docker volume inspect fuseki-dev-data
 
 ## Backup & Restore
 
-### Host-level backup
-
-`pipelines/backup.sh` creates a tarball of the host data directory (default: `.local/fuseki-data`):
-
-```bash
-bash pipelines/backup.sh
-```
-
-Output: `.local/backups/fuseki-data-YYYYMMDD-HHMMSS.tar.gz`.
-
-**Limitation**: operates on the host filesystem. For named volumes, use container engine export or `tdb2.tdbbackup`.
-
-**Warning**: `tar` on a live TDB2 directory risks capturing partial writes. Stop the container first or use
-transaction-safe alternatives below.
-
 ### Transaction-safe backup (CLI tools)
 
 The container bundles `tdb2.tdbbackup`. Stop the server first (TDB2 forbids concurrent JVM access):
 
 ```bash
 bash scripts/manage-container.sh stop dev
-docker run --rm -v fuseki-dev-data:/fuseki/data fuseki:latest \
-  tdb2.tdbbackup --loc=/fuseki/data/default
+docker run --rm --entrypoint tdb2.tdbbackup -v fuseki-dev-data:/fuseki/data pgfuseki:latest \
+  --loc=/fuseki/data/default
 ```
 
-This generates a `.nq.gz` dump file inside the TDB2 directory.
-
-### Restore
-
-1. Stop the container:
-   ```bash
-   bash scripts/manage-container.sh stop dev
-   ```
-2. Extract backup:
-   ```bash
-   bash pipelines/restore.sh .local/backups/fuseki-data-YYYYMMDD-HHMMSS.tar.gz
-   ```
-3. Restart:
-   ```bash
-   bash scripts/manage-container.sh start dev
-   ```
+This generates a `.nq.gz` dump file inside `/fuseki/data/default/backups/`. Automated transaction-safe backup and
+restore tooling is tracked in issues `#31` and `#32`.
 
 ## Authentication & Authorization
 
