@@ -7,6 +7,7 @@ import getpass
 import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from perfectly_good_fuseki.auth import DEFAULT_SHIRO1_ITERATIONS, format_shiro_user_entry, shiro1_sha256_hash
 from perfectly_good_fuseki.common import (
@@ -17,6 +18,19 @@ from perfectly_good_fuseki.common import (
     find_repo_root,
 )
 from perfectly_good_fuseki.container import set_runtime_override
+from perfectly_good_fuseki.dev import (
+    data_compact,
+    data_load,
+    data_query,
+    dev_create,
+    dev_delete,
+    dev_logs,
+    dev_restart,
+    dev_start,
+    dev_status,
+    dev_stop,
+    dev_upgrade,
+)
 from perfectly_good_fuseki.http_client import ping_fuseki, wait_for_healthy
 from perfectly_good_fuseki.image import build_image, prune_images, resolve_latest_fuseki_version
 from perfectly_good_fuseki.style import status_badge
@@ -99,6 +113,65 @@ def _cmd_image_resolve_version(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dev_create(args: argparse.Namespace) -> int:
+    return dev_create(
+        tag=args.tag,
+        port=args.port,
+        config_volume=args.config_dir,
+        upgrade_if_exists=args.upgrade,
+        wait=not args.no_wait,
+        runtime=args.runtime,
+        dry_run=args.dry_run,
+    )
+
+
+def _cmd_dev_start(args: argparse.Namespace) -> int:
+    return dev_start(wait=not args.no_wait, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_dev_stop(args: argparse.Namespace) -> int:
+    return dev_stop(runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_dev_restart(args: argparse.Namespace) -> int:
+    return dev_restart(wait=not args.no_wait, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_dev_upgrade(args: argparse.Namespace) -> int:
+    return dev_upgrade(
+        tag=args.tag,
+        port=args.port,
+        config_volume=args.config_dir,
+        wait=not args.no_wait,
+        runtime=args.runtime,
+        dry_run=args.dry_run,
+    )
+
+
+def _cmd_dev_delete(args: argparse.Namespace) -> int:
+    return dev_delete(purge_volume=args.purge_volume, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_dev_status(args: argparse.Namespace) -> int:
+    return dev_status(as_json=args.json, runtime=args.runtime)
+
+
+def _cmd_dev_logs(args: argparse.Namespace) -> int:
+    return dev_logs(tail=args.tail, follow=args.follow, runtime=args.runtime)
+
+
+def _cmd_data_query(args: argparse.Namespace) -> int:
+    return data_query(args.sparql, dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_data_load(args: argparse.Namespace) -> int:
+    return data_load(Path(args.file), dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
+
+
+def _cmd_data_compact(args: argparse.Namespace) -> int:
+    return data_compact(dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pgfuseki",
@@ -170,6 +243,79 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resver = image_sub.add_parser("resolve-version", help="Print latest stable Fuseki version from Maven/Apache.")
     p_resver.set_defaults(handler=_cmd_image_resolve_version)
+
+    # dev
+    p_dev = subparsers.add_parser("dev", help="Manage the local development Fuseki container.")
+    dev_sub = p_dev.add_subparsers(dest="dev_command")
+
+    p_dcreate = dev_sub.add_parser("create", help="Create and start the persistent dev container.")
+    p_dcreate.add_argument("tag", nargs="?", default=None, help="Optional image tag override.")
+    p_dcreate.add_argument("--port", type=int, default=None, help="Host port override (default: 3030).")
+    p_dcreate.add_argument("--config-dir", default=None, help="Host config directory to mount read-only.")
+    p_dcreate.add_argument("--upgrade", action="store_true", help="Upgrade existing dev container in place.")
+    p_dcreate.add_argument("--no-wait", action="store_true", help="Do not wait for /$/ping health gate.")
+    p_dcreate.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dcreate.set_defaults(handler=_cmd_dev_create)
+
+    p_dstart = dev_sub.add_parser("start", help="Start an existing dev container.")
+    p_dstart.add_argument("--no-wait", action="store_true", help="Do not wait for /$/ping health gate.")
+    p_dstart.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dstart.set_defaults(handler=_cmd_dev_start)
+
+    p_dstop = dev_sub.add_parser("stop", help="Stop the running dev container.")
+    p_dstop.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dstop.set_defaults(handler=_cmd_dev_stop)
+
+    p_drestart = dev_sub.add_parser("restart", help="Restart the dev container (waits for TIME_WAIT).")
+    p_drestart.add_argument("--no-wait", action="store_true", help="Do not wait for /$/ping health gate.")
+    p_drestart.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_drestart.set_defaults(handler=_cmd_dev_restart)
+
+    p_dupgrade = dev_sub.add_parser("upgrade", help="Recreate dev container with latest tag (preserves state).")
+    p_dupgrade.add_argument("tag", nargs="?", default=None, help="Optional image tag override.")
+    p_dupgrade.add_argument("--port", type=int, default=None, help="Host port override.")
+    p_dupgrade.add_argument("--config-dir", default=None, help="Host config directory to mount read-only.")
+    p_dupgrade.add_argument("--no-wait", action="store_true", help="Do not wait for /$/ping health gate.")
+    p_dupgrade.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dupgrade.set_defaults(handler=_cmd_dev_upgrade)
+
+    p_ddelete = dev_sub.add_parser("delete", help="Delete the dev container (preserves data volume by default).")
+    p_ddelete.add_argument("--purge-volume", action="store_true", help="Also delete the persistent dev data volume.")
+    p_ddelete.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_ddelete.set_defaults(handler=_cmd_dev_delete)
+
+    p_dstatus = dev_sub.add_parser("status", help="Show dev container state, bound port, health, and volume.")
+    p_dstatus.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_dstatus.set_defaults(handler=_cmd_dev_status)
+
+    p_dlogs = dev_sub.add_parser("logs", help="Show or follow logs from the dev container.")
+    p_dlogs.add_argument("--tail", type=int, default=50, help="Number of trailing lines (default: 50).")
+    p_dlogs.add_argument("-f", "--follow", action="store_true", help="Follow log output.")
+    p_dlogs.set_defaults(handler=_cmd_dev_logs)
+
+    # data (lock-safe offline TDB2 CLI wrappers)
+    p_data = subparsers.add_parser("data", help="Lock-safe offline Apache Jena TDB2 CLI wrappers for dev volume.")
+    data_sub = p_data.add_subparsers(dest="data_command")
+
+    p_dquery = data_sub.add_parser("query", help="Run offline tdb2.tdbquery against the dev TDB2 volume.")
+    p_dquery.add_argument("sparql", help="SPARQL query string.")
+    p_dquery.add_argument("--dataset", default="default", help="Dataset directory name (default: default).")
+    p_dquery.add_argument("--tag", default=None, help="Optional image tag override.")
+    p_dquery.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dquery.set_defaults(handler=_cmd_data_query)
+
+    p_dload = data_sub.add_parser("load", help="Bulk-load an RDF file via offline tdb2.tdbloader.")
+    p_dload.add_argument("file", help="Path to RDF file (.nt, .ttl, .nq, etc.) on the host.")
+    p_dload.add_argument("--dataset", default="default", help="Dataset directory name (default: default).")
+    p_dload.add_argument("--tag", default=None, help="Optional image tag override.")
+    p_dload.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dload.set_defaults(handler=_cmd_data_load)
+
+    p_dcompact = data_sub.add_parser("compact", help="Compact the dev TDB2 dataset offline via tdb2.tdbcompact.")
+    p_dcompact.add_argument("--dataset", default="default", help="Dataset directory name (default: default).")
+    p_dcompact.add_argument("--tag", default=None, help="Optional image tag override.")
+    p_dcompact.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
+    p_dcompact.set_defaults(handler=_cmd_data_compact)
 
     return parser
 

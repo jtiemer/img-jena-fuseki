@@ -94,18 +94,28 @@ The image includes Jena CLI tools at `JENA_HOME=/fuseki/app/jena-cli` (on `PATH`
 
 ### Bulk loading
 
-Bypass HTTP endpoints for high-performance loading of large datasets:
+Bypass HTTP endpoints for high-performance loading of large datasets (automatically stops/restarts the dev container to
+respect TDB2's exclusive JVM lock):
 
 ```bash
-docker exec -it fuseki-dev tdb2.tdbloader --loc=/fuseki/data/default /path/to/dataset.nt
+uv run pgfuseki data load /path/to/dataset.nt
+```
+
+Or invoke directly offline against a stopped container's volume:
+
+```bash
+docker run --rm --entrypoint tdb2.tdbloader \
+  -v fuseki-dev-data:/fuseki/data \
+  -v /path/to/dataset.nt:/import/dataset.nt:ro \
+  pgfuseki:latest --loc=/fuseki/data/default /import/dataset.nt
 ```
 
 ### Database compaction
 
-Reclaim disk space after deletions:
+Reclaim disk space after deletions (offline via the dev CLI, or online via `POST /$/compact/default` as `admin`):
 
 ```bash
-docker exec -it fuseki-dev tdb2.tdbcompact --loc=/fuseki/data/default
+uv run pgfuseki data compact
 ```
 
 ### Offline query
@@ -113,8 +123,7 @@ docker exec -it fuseki-dev tdb2.tdbcompact --loc=/fuseki/data/default
 Query the TDB2 store directly (server must be stopped — TDB2 does not support concurrent JVM access):
 
 ```bash
-docker run --rm -v fuseki-dev-data:/fuseki/data fuseki:latest \
-  tdb2.tdbquery --loc=/fuseki/data/default "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
+uv run pgfuseki data query "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
 ```
 
 ## Hardening
