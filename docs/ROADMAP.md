@@ -42,8 +42,8 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Native `linux/amd64` + `linux/arm64` multi-arch build/scan/integration & Python 3.14/3.15 CI matrices | Done | `#119`, `#121` |
 | | Performance & stress benchmarks | Exploratory | — |
 | **Production & Release** | Immutable multi-arch GHCR release publishing, SLSA provenance, & `SECURITY.md` | Done | `#126` |
+| | CycloneDX SBOM generation (Trivy) & signed OCI SBOM attestations (`actions/attest-sbom`) | Done | `#15` |
 | | Fork-friendly production deployment templates & scheduled rollout guides | Next | `#91` |
-| | SBOM generation (Syft/CycloneDX) & Cosign attestation spike | Planned | `#15` |
 | | High availability / replication strategy | Exploratory | — |
 | **Documentation** | Architecture overview, dev guide, operations guide, runbook, changelog, roadmap | Done | `#75`, `#76` |
 | | Architecture Decision Records (ADRs) | Exploratory | — |
@@ -71,7 +71,6 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 - **Enterprise Identity (`#29`)**: Azure AD / Entra ID OIDC or SAML integration in Shiro.
 - **Backup Lifecycle & Offsite Storage (`#33`, `#34`)**: Retention pruning and stream-compressed cloud uploads.
-- **Supply-Chain Provenance (`#15`)**: CycloneDX/SPDX SBOM generation and Cosign signing/attestation.
 - **Dataset & Lucene Scaffolding**: Guided generation of custom `config.ttl` Lucene analyzers, predicates, and
   multi-dataset definitions from a target ontology.
 

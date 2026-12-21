@@ -215,6 +215,21 @@ jobs:
             --severity CRITICAL,HIGH \
             --scanners vuln
 
+          SBOM_OUT="/tmp/pgfuseki-${{ needs.prepare-release.outputs.tag }}-sbom-${{ matrix.target.arch }}.cdx.json"
+          trivy image \
+            --input "/tmp/fuseki-image-${{ matrix.target.arch }}.tar" \
+            --format cyclonedx \
+            --output "${SBOM_OUT}"
+          uv run python -c "
+          import json, sys
+          from pathlib import Path
+          sbom = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+          assert sbom.get('bomFormat') == 'CycloneDX', f'unexpected bomFormat: {sbom.get(\"bomFormat\")}'
+          components = sbom.get('components') or []
+          assert len(components) > 0, 'CycloneDX SBOM has zero components'
+          print(f'Verified CycloneDX SBOM ({len(components)} components): {sys.argv[1]}')
+          " "${SBOM_OUT}"
+
       - name: Run Integration Tests (${{ matrix.target.arch }})
         run: uv run pytest -m integration -v
 
@@ -223,6 +238,13 @@ jobs:
         with:
           name: release-image-${{ matrix.target.arch }}
           path: /tmp/fuseki-image-${{ matrix.target.arch }}.tar
+          retention-days: 1
+
+      - name: Upload Verified CycloneDX SBOM (${{ matrix.target.arch }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sbom-${{ matrix.target.arch }}
+          path: /tmp/pgfuseki-${{ needs.prepare-release.outputs.tag }}-sbom-${{ matrix.target.arch }}.cdx.json
           retention-days: 1
 
   publish-release:
@@ -344,6 +366,8 @@ jobs:
 
           {
             echo "digest=${INDEX_DIGEST}"
+            echo "amd64_digest=${AMD64_SHA}"
+            echo "arm64_digest=${ARM64_SHA}"
             echo "published_tags=${PUBLISHED_TAGS[*]}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -354,6 +378,22 @@ jobs:
           subject-digest: ${{ steps.publish.outputs.digest }}
           push-to-registry: ${{ steps.registry.outputs.registry == 'ghcr.io' }}
 
+      - name: Attest CycloneDX SBOM (amd64)
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.registry.outputs.image_ref }}
+          subject-digest: ${{ steps.publish.outputs.amd64_digest }}
+          sbom-path: downloaded-artifacts/release-sbom-amd64/pgfuseki-${{ needs.prepare-release.outputs.tag }}-sbom-amd64.cdx.json
+          push-to-registry: ${{ steps.registry.outputs.registry == 'ghcr.io' }}
+
+      - name: Attest CycloneDX SBOM (arm64)
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.registry.outputs.image_ref }}
+          subject-digest: ${{ steps.publish.outputs.arm64_digest }}
+          sbom-path: downloaded-artifacts/release-sbom-arm64/pgfuseki-${{ needs.prepare-release.outputs.tag }}-sbom-arm64.cdx.json
+          push-to-registry: ${{ steps.registry.outputs.registry == 'ghcr.io' }}
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -362,6 +402,8 @@ jobs:
           IS_PRERELEASE: ${{ needs.prepare-release.outputs.is_prerelease }}
           IMAGE_REF: ${{ steps.registry.outputs.image_ref }}
           INDEX_DIGEST: ${{ steps.publish.outputs.digest }}
+          AMD64_DIGEST: ${{ steps.publish.outputs.amd64_digest }}
+          ARM64_DIGEST: ${{ steps.publish.outputs.arm64_digest }}
           PUBLISHED_TAGS: ${{ steps.publish.outputs.published_tags }}
           FUSEKI_VERSION: ${{ needs.prepare-release.outputs.fuseki_version }}
           TEMURIN_BASE: ${{ needs.prepare-release.outputs.temurin_base }}
@@ -369,6 +411,13 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+
+          mkdir -p final-release-assets
+          cp "downloaded-artifacts/release-artifacts/perfectly-good-fuseki-${TAG}-src.tar.gz" final-release-assets/
+          cp "downloaded-artifacts/release-sbom-amd64/pgfuseki-${TAG}-sbom-amd64.cdx.json" final-release-assets/
+          cp "downloaded-artifacts/release-sbom-arm64/pgfuseki-${TAG}-sbom-arm64.cdx.json" final-release-assets/
+          (cd final-release-assets && sha256sum * > SHA256SUMS.txt)
+          cat final-release-assets/SHA256SUMS.txt
 
           cat > /tmp/release-notes-header.md <<EOF
           ## Container Image (Multi-Arch: \`linux/amd64\`, \`linux/arm64\`)
@@ -381,14 +430,21 @@ jobs:
 
           - **Published multi-arch tags**: \`${PUBLISHED_TAGS}\` (plus arch-specific \`:${VERSION}-amd64\`, \`:${VERSION}-arm64\`)
           - **Immutable manifest digest**: \`${INDEX_DIGEST}\`
+          - **Single-arch digests**: \`linux/amd64\` (\`${AMD64_DIGEST}\`), \`linux/arm64\` (\`${ARM64_DIGEST}\`)
           - **Bundled Apache Jena / Fuseki**: \`${FUSEKI_VERSION}\`
           - **Pinned Builder Base**: \`${TEMURIN_BASE}\`
           - **Pinned Runtime Base**: \`${ALPINE_BASE}\`
+          - **CycloneDX SBOMs**: attached as release assets (\`pgfuseki-${TAG}-sbom-{amd64,arm64}.cdx.json\`) and signed OCI attestations
 
-          ### Verify SLSA Build Provenance
+          ### Verify SLSA Build Provenance & CycloneDX SBOM
 
           \`\`\`bash
+          # Multi-arch SLSA build provenance
           gh attestation verify oci://${IMAGE_REF}@${INDEX_DIGEST} --owner ${REPO_OWNER}
+
+          # Per-arch CycloneDX SBOM attestations
+          gh attestation verify oci://${IMAGE_REF}@${AMD64_DIGEST} --owner ${REPO_OWNER} --predicate-type https://cyclonedx.org/bom
+          gh attestation verify oci://${IMAGE_REF}@${ARM64_DIGEST} --owner ${REPO_OWNER} --predicate-type https://cyclonedx.org/bom
           \`\`\`
 
           ---
@@ -399,7 +455,7 @@ jobs:
             EXTRA_FLAGS+=(--prerelease)
           fi
 
-          gh release create "${TAG}" downloaded-artifacts/release-artifacts/* \
+          gh release create "${TAG}" final-release-assets/* \
             --title "pgfuseki ${TAG}" \
             --notes "$(cat /tmp/release-notes-header.md)" \
             --generate-notes \

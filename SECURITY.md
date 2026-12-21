@@ -25,14 +25,23 @@ release artifacts.
   deployments requiring custom rebuild SLAs or internal CA certificates should fork this repository and run the
   parameterized release workflow against their own registry.
 
-## Verifying Published Images
+## Verifying Published Images & SBOMs
 
-Every multi-arch release published to GHCR includes a GitHub Artifact Attestation (SLSA Build Provenance) bound to
-the immutable multi-arch manifest digest:
+Every multi-arch release published to GHCR includes:
+- A GitHub Artifact Attestation (**SLSA Build Provenance**) bound to the immutable multi-arch manifest digest.
+- Per-architecture **CycloneDX JSON SBOM** attestations (inventorying Alpine packages and Apache Jena/Fuseki/Lucene
+  JARs, generated via checksum-verified Trivy and attached via `actions/attest-sbom`), plus downloadable `.cdx.json`
+  files and checksums (`SHA256SUMS.txt`) on the GitHub Release.
 
 ```bash
+# Verify multi-arch SLSA build provenance
 gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version> \
   --owner jtiemer
+
+# Verify per-arch CycloneDX SBOM attestation (amd64 or arm64 tag/digest)
+gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version>-amd64 \
+  --owner jtiemer \
+  --predicate-type https://cyclonedx.org/bom
 ```
 
 ## Runtime Security Hardening
