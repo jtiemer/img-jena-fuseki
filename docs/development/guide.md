@@ -146,16 +146,20 @@ GitHub Actions workflow (`.github/workflows/ci.yml`) runs on pull requests into 
    and runs `pre-commit run --all-files`, `ruff`, `ty`, offline `pytest`, and `trivy config` (`CRITICAL`/`HIGH`). On
    manual `workflow_dispatch` and pre-release (`release.yml`), offline unit/smoke checks also run across the supported
    Python compatibility matrix (`3.14`, `3.15`).
-3. **Build Image** (`push` to `main` and `workflow_dispatch` only) — builds `pgfuseki:${GITHUB_SHA}` once via
+3. **Build Image** (`push` to `main` on `linux/amd64`; `workflow_dispatch` on native `linux/amd64` + `linux/arm64` via
+   `ubuntu-latest` and `ubuntu-24.04-arm`) — builds `pgfuseki:${GITHUB_SHA}-<arch>` once via
    `uv run pgfuseki image build` and exports it as a short-lived workflow artifact.
-4. **Vulnerability Scan** (`push` to `main` and `workflow_dispatch` only) — scans the exported image artifact with
-   checksummed Trivy (`CRITICAL`/`HIGH`, ignoring unfixed).
-5. **Integration Tests** (`push` to `main` and `workflow_dispatch` only) — loads the exact exported image artifact and
-   runs `uv run pytest -m integration -v` with capability coverage reported to `$GITHUB_STEP_SUMMARY`.
+4. **Vulnerability Scan** (`push` to `main` and `workflow_dispatch`) — scans each exported image artifact with
+   checksummed Trivy (`TRIVY_LINUX_64BIT_SHA256` / `TRIVY_LINUX_ARM64_SHA256` in `ci-tools.env`, `CRITICAL`/`HIGH`,
+   ignoring unfixed).
+5. **Integration Tests** (`push` to `main` and `workflow_dispatch`) — loads each exact exported image artifact and runs
+   `uv run pytest -m integration -v` with capability coverage reported to `$GITHUB_STEP_SUMMARY`.
 
 GitHub Release publishing is handled manually via `.github/workflows/release.yml` on `v*` tag pushes or
-`workflow_dispatch`: it verifies the tag matches `.cz.toml` and `pyproject.toml`, builds a source archive with
-`SHA256SUMS.txt`, and publishes the GitHub Release via `gh release create --generate-notes`.
+`workflow_dispatch`: it runs the Python compatibility matrix (`3.14`, `3.15`) and full native multi-arch
+(`linux/amd64` + `linux/arm64`) build, Trivy scan, and integration suite, verifies the tag matches `.cz.toml` and
+`pyproject.toml`, builds a source archive with `SHA256SUMS.txt`, and publishes the GitHub Release via
+`gh release create --generate-notes`.
 
 ### Dependency management
 
