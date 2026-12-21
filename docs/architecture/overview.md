@@ -16,7 +16,8 @@ respectable, fully accounted-for arrangement.
 
 ### Stage 1: Builder (`eclipse-temurin:25-jdk-alpine`)
 
-1. Installs corporate CA certificates from `certs/`.
+1. Optionally installs any valid PEM corporate CA certificates from `certs/` into the Stage 1 OS trust store and the
+   custom JRE `cacerts`.
 2. Downloads and extracts Apache Jena Fuseki and Jena CLI tools.
 3. Prunes Windows scripts (`*.bat`, `*.cmd`) and other superfluous plumage.
 4. Runs `jdeps` against all JARs to identify required JDK modules, then `jlink` to assemble a minimal custom JRE
@@ -24,7 +25,8 @@ respectable, fully accounted-for arrangement.
 
 ### Stage 2: Runtime (`alpine:3.24`)
 
-1. Installs minimal system utilities (`ca-certificates`, `tzdata`, `bash`, `curl`).
+1. Propagates any validated corporate CA certificates from Stage 1 and installs minimal system utilities
+   (`ca-certificates`, `tzdata`, `bash`, `curl`).
 2. Creates non-privileged user `fuseki` (UID 10001, GID 10001).
 3. Copies custom JRE, Fuseki binaries, Jena CLI tools, entrypoint, and configuration files.
 4. Final image size: ~167 MB.

@@ -1,9 +1,21 @@
 # --- Stage 1: Build & Download dependencies + Custom JRE ---
 FROM eclipse-temurin:25-jdk-alpine AS builder
 
-# Install CA certificate for TLS interception (corporate networks)
-COPY certs/*.crt /usr/local/share/ca-certificates/
-RUN update-ca-certificates
+# Optional corporate CA certificates: install any valid PEM .crt files into
+# Stage 1 OS trust store and stage them for Stage 2 + custom JRE cacerts.
+COPY certs/ /tmp/custom-certs/
+RUN mkdir -p /tmp/valid-certs \
+    && has_certs=0 \
+    && for cert in /tmp/custom-certs/*.crt; do \
+         [ -f "$cert" ] || continue; \
+         if grep -q "BEGIN CERTIFICATE" "$cert"; then \
+           cp "$cert" /usr/local/share/ca-certificates/; \
+           cp "$cert" /tmp/valid-certs/; \
+           has_certs=1; \
+         fi; \
+       done \
+    && if [ "$has_certs" -eq 1 ]; then update-ca-certificates; fi \
+    && rm -rf /tmp/custom-certs
 
 ARG FUSEKI_VERSION
 ARG JENA_CLI_TOOLS_VERSION
@@ -69,7 +81,16 @@ RUN java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
       --no-man-pages \
       --no-header-files \
       --compress=2 \
-      --output /custom-jre
+      --output /custom-jre \
+    && for cert in /tmp/valid-certs/*.crt; do \
+         [ -f "$cert" ] || continue; \
+         alias_name="custom-$(basename "$cert" .crt)"; \
+         keytool -importcert -noprompt -trustcacerts \
+           -alias "$alias_name" \
+           -file "$cert" \
+           -keystore /custom-jre/lib/security/cacerts \
+           -storepass changeit; \
+       done
 
 # --- Stage 2: Final minimal runtime ---
 FROM alpine:3.25
@@ -86,10 +107,22 @@ ENV FUSEKI_ROOT=/fuseki \
     JAVA_HOME=/custom-jre \
     PATH="/custom-jre/bin:/fuseki/app/jena-cli/bin:${PATH}"
 
-# Install minimal runtime system utilities and upgrade OS packages
+# Propagate optional validated corporate CA certs and install runtime utilities
+COPY --from=builder /tmp/valid-certs /tmp/valid-certs
 #hadolint ignore=DL3018
-RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates tzdata bash curl
+RUN has_certs=0 \
+    && for cert in /tmp/valid-certs/*.crt; do \
+         [ -f "$cert" ] || continue; \
+         cat "$cert" >> /etc/ssl/certs/ca-certificates.crt; \
+         has_certs=1; \
+       done \
+    && apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata bash curl \
+    && if [ "$has_certs" -eq 1 ]; then \
+         cp /tmp/valid-certs/*.crt /usr/local/share/ca-certificates/; \
+         update-ca-certificates; \
+       fi \
+    && rm -rf /tmp/valid-certs
 
 # Create non-privileged user and group with explicit UID/GID
 RUN addgroup -g 10001 fuseki && adduser -u 10001 -D -H -G fuseki -h /fuseki -s /sbin/nologin fuseki
