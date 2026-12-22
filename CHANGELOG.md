@@ -10,50 +10,35 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 
 ### Added
 
-- Backup, restore, and disaster recovery architecture ADR (`docs/architecture/backup-and-dr.md`) (#139).
-- Persistent `FUSEKI_BACKUPS` symlink (`$FUSEKI_BASE/backups -> /fuseki/data/backups`) in `entrypoint.sh` for
-  `--read-only` rootfs compatibility and dedicated least-privilege `backup_user` role (`backup = gsp:read` on `/*/get`
-  only) with fail-closed startup guard (#140).
-- Core Python streaming backup & atomic cold/live restore engine (`src/perfectly_good_fuseki/backup/`, CLI
-  `pgfuseki data backup|list|verify|restore`, standalone `python -m perfectly_good_fuseki.backup`) with strict
-  fail-closed YAML/TOML/env/CLI config, secret references (`env://`, `file://`), unified GFS `retention.tiers`,
-  Python 3.14 stdlib `compression.zstd`, dual SHA-256 JSON manifests (`schema_version: 1`), atomic `filesystem` target,
-  atomic `--mode cold` restore (`tdb2.tdbloader` + `jena.textindexer`), and opt-in `--mode live` restore (#141).
-- AWS S3 (and S3-compatible) `S3BackupTarget` adapter (`pip install 'perfectly-good-fuseki[s3]'`, optional `boto3>=1.35`)
-  with strictly write-only backup posture, bounded-memory streaming multipart uploads, GFS tier tagging, SSE
-  (`AES256` / `aws:kms`), S3 Object Lock WORM (`COMPLIANCE` / `GOVERNANCE` + `RetainUntilDate`), and automated
-  end-to-end DR drills against `motoserver/moto` (#142).
-- Local-first Python dev/test dependency version & `uv.lock` drift preflight warnings (`tests/dep_check.py`),
-  pinned multi-arch `MOTO_VERSION=5.2.7` in `ci-tools.env` with local-first `moto_image` fixture, and local-first
-  `hadolint`/`trivy` checks in `.github/workflows/ci.yml` (#148).
-- Opt-in non-WORM GFS retention pruning (`pgfuseki data prune`, enforcing `min_keep_per_dataset >= 1` safety floor and
-  `--dry-run`) and generated AWS S3 `PutBucketLifecycleConfiguration` JSON (`pgfuseki data lifecycle-policy`) driven
-  from the unified `retention.tiers` schema (#33).
-- Pluggable in-flight client-side streaming AEAD encryption (`--encryption x25519` hybrid public-key and
-  `--encryption aws-kms` encrypt-only envelope encryption, optional `cryptography>=44.0` extra `[crypto]`), manifest
-  `encryption_metadata` backward-compatible with `schema_version: 1`, and Moto S3+KMS zero-plaintext DR drill (#143).
-- Backup filename & manifest provenance (`source_host`, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` /
-  `--source-host`) and per-dataset conservative RPO timestamps (`created_at` backdated by 1 minute from `started_at`,
-  with exact `started_at`/`completed_at` recorded in the manifest).
-- Azure Blob Storage / ADLS Gen2 `AzureBlobBackupTarget` adapter (`--target-type azure-blob`, optional
-  `azure-storage-blob>=12.24` extra `[azure]`) with strictly append-only Block Blob streaming (`overwrite=False` /
-  `If-None-Match: *`), Blob Index Tags & metadata, access-tier mapping, CMK `encryption_scope`, version-level WORM
-  immutability (`Locked`/`Unlocked`), `pgfuseki data lifecycle-policy --provider azure`, pinned local-first
-  `AZURITE_VERSION=3.38.0`, and end-to-end Azurite DR drill (#34).
-- Architecture Decision Record for TLS/mTLS, DMZ reverse proxies, and enterprise Shiro identity
-  (`docs/architecture/tls-and-identity.md`).
-- Native Jetty 12 TLS/HTTPS listener (`ENABLE_TLS=true`, `TLS_PORT=8443`, TLS 1.2/1.3 only, plaintext `:3030` closed by
-  default) supporting both PKCS12/JKS (`TLS_KEYSTORE_PATH` + `TLS_KEYSTORE_PASSWORD_FILE`/`TLS_KEYSTORE_PASSWORD`) and
-  PEM (`TLS_CERT_PATH` + `TLS_KEY_PATH` converted via bundled `openssl` into ephemeral `0600` PKCS12 on `/fuseki/run`
-  `tmpfs`), optional mTLS (`TLS_CLIENT_AUTH=want|need`), opt-in `TRUST_PROXY_HEADERS=true`
-  (`ForwardedRequestCustomizer`), TLS/mTLS-aware `HEALTHCHECK`, pinned `CADDY_VERSION=2.11.9-alpine` 3-topology DMZ
-  integration tests, and step-by-step operator guide (`docs/operations/tls-and-proxy.md`) (#18).
+- [ADR-001](docs/architecture/001-backup-and-dr.md): Backup, restore, and disaster recovery architecture ([#139](https://github.com/jtiemer/perfectly-good-fuseki/issues/139)).
+- Persistent `FUSEKI_BACKUPS` symlink (`$FUSEKI_BASE/backups -> /fuseki/data/backups`) and dedicated least-privilege
+  `backup_user` role (`backup = gsp:read` on `/*/get` only) with fail-closed guard ([#140](https://github.com/jtiemer/perfectly-good-fuseki/issues/140)).
+- Core streaming backup and atomic cold/live restore engine (`pgfuseki data backup|list|verify|restore`, standalone
+  `python -m perfectly_good_fuseki.backup`) with YAML/TOML/env/CLI config, `env://`/`file://` secret refs, GFS
+  `retention.tiers`, Python 3.14 `compression.zstd`, dual SHA-256 manifests (`schema_version: 1`), `filesystem` target,
+  atomic `--mode cold` (`tdb2.tdbloader` + `jena.textindexer`), and opt-in `--mode live` ([#141](https://github.com/jtiemer/perfectly-good-fuseki/issues/141)).
+- Write-only AWS S3 target (`[s3]`, optional `boto3>=1.35`) with multipart streaming, GFS tags, SSE/KMS, Object Lock
+  WORM, and pinned `motoserver/moto` DR drill ([#142](https://github.com/jtiemer/perfectly-good-fuseki/issues/142)).
+- Local-first Python dependency and `uv.lock` drift preflight (`tests/dep_check.py`), pinned `MOTO_VERSION`,
+  `AZURITE_VERSION`, and `CADDY_VERSION` in `ci-tools.env`, and local-first `hadolint`/`trivy` CI checks ([#148](https://github.com/jtiemer/perfectly-good-fuseki/pull/148)).
+- Non-WORM GFS `data prune` (`min_keep_per_dataset >= 1`, `--dry-run`) and AWS S3 / Azure Blob `data lifecycle-policy`
+  JSON generation ([#33](https://github.com/jtiemer/perfectly-good-fuseki/issues/33)).
+- Client-side streaming AEAD encryption (`[crypto]`, optional `cryptography>=44.0`): `--encryption x25519` hybrid and
+  `--encryption aws-kms` encrypt-only envelope, plus Moto S3+KMS zero-plaintext DR drill ([#143](https://github.com/jtiemer/perfectly-good-fuseki/issues/143)).
+- Backup `source_host` provenance and per-dataset 1-minute backdated RPO timestamps (`started_at`/`completed_at`) ([#152](https://github.com/jtiemer/perfectly-good-fuseki/pull/152)).
+- Write-only Azure Blob / ADLS Gen2 target (`[azure]`, optional `azure-storage-blob>=12.24`) with append-only Block Blob
+  streaming, Blob Index Tags, access tiers, CMK `encryption_scope`, WORM immutability, Azure lifecycle policy JSON, and
+  pinned `azurite` DR drill ([#34](https://github.com/jtiemer/perfectly-good-fuseki/issues/34)).
+- [ADR-002](docs/architecture/002-tls-and-identity.md): Transport security (TLS/mTLS), DMZ reverse proxies, and
+  enterprise identity in Apache Shiro ([#155](https://github.com/jtiemer/perfectly-good-fuseki/pull/155)).
+- Native Jetty 12 TLS/HTTPS (`ENABLE_TLS=true`, `:8443`, PKCS12/JKS + PEM via `openssl`), optional mTLS,
+  `TRUST_PROXY_HEADERS` (`ForwardedRequestCustomizer`), TLS/mTLS `HEALTHCHECK`, 3-topology `caddy` DMZ tests, and
+  [docs/operations/tls-and-proxy.md](docs/operations/tls-and-proxy.md) ([#18](https://github.com/jtiemer/perfectly-good-fuseki/issues/18)).
 - Compiled Apache Shiro `2.2.1` enterprise identity plugin (`src/shiro-auth` -> `pgfuseki-shiro-auth.jar`) supporting
-  opt-in `AUTH_MODE=basic|jwt|proxy-header|jwt+basic|proxy-header+basic` with stateless RS256/ES256 JWKS validation,
-  dynamic group/role-to-Fuseki-role mapping (Azure Entra ID App Roles/Security Groups, AWS Cognito `cognito:groups`),
-  Azure EasyAuth `X-MS-CLIENT-PRINCIPAL` and `X-Forwarded-User`/`X-Forwarded-Groups` with fail-closed mTLS / shared
-  secret / VLAN opt-in guards, adversarial Caddy DMZ integration tests, and step-by-step operator guide
-  (`docs/operations/enterprise-identity.md`) (#29).
+  `AUTH_MODE=basic|jwt|proxy-header|jwt+basic|proxy-header+basic` (RS256/ES256 JWKS, Azure Entra ID / AWS Cognito
+  dynamic group-to-role mapping, Azure EasyAuth `X-MS-CLIENT-PRINCIPAL`, fail-closed proxy guards), adversarial DMZ
+  tests, and [docs/operations/enterprise-identity.md](docs/operations/enterprise-identity.md) ([#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29)).
+- Replaced `docs/ROADMAP.md` with [docs/FEATURES.md](docs/FEATURES.md) and numbered ADRs (`001`, `002`).
 
 ## [0.2.0] - 2026-12-21
 

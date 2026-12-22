@@ -15,9 +15,9 @@ Guidelines for developing and contributing to this repository.
 | Directory | Contents |
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
-| `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
-| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_backup_core.py`, `test_backup_s3.py`, `test_backup_azure.py`, `test_backup_crypto.py`, `test_backup_retention.py`, `test_dep_check.py`, `test_tls_config.py`, `test_enterprise_identity.py`, `test_image.py`, `test_dev_cli.py`, `test_jena.py`, `test_ephemeral.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
-| `docs/` | Architecture overview, development guide, operations guide, runbook, roadmap |
+| `src/` | Repo-local Python dev CLI & backup engine (`perfectly_good_fuseki/`) and Java Shiro `2.2.1` auth plugin (`shiro-auth/`) |
+| `tests/` | Offline unit/smoke `pytest` suite (`test_*.py`), container integration suite (`test_integration.py`), local-first dep/image preflight (`dep_check.py`), and capability registry (`capabilities.yaml`) |
+| `docs/` | Feature catalog (`FEATURES.md`), numbered ADRs (`architecture/001-*.md`, `002-*.md`), operator guides (`operations/`), and development guide |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
 ## Python Dev CLI (`pgfuseki` / `pgf`)
@@ -107,16 +107,15 @@ Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_V
 ## Testing
 
 - **Offline unit & smoke tests** (`uv run pytest -v`): validates required files, config XML/TTL/INI/YAML/TOML
-  well-formedness, `entrypoint.sh` POSIX syntax (the sole remaining shell script in the repo), version parity, and
-  all `pgfuseki` CLI modules. Runs in <1 second with zero network calls.
-- **Container integration tests** (`uv run pytest -m integration -v`): verifies the OCI image contract (UID/GID
-  `10001:10001`, custom JRE, Jena CLI, no `.bat`/`.cmd` files), runtime/security guards (`--read-only`,
-  `REQUIRE_LUCENE`, fail-closed default credentials, salted `shiro.ini` override, 3-role Shiro RBAC), structured
-  `ConsoleJson` exception encoding, SPARQL `SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE` + content negotiation, SPARQL Update,
-  graph isolation, Lucene fulltext across all 5 configured predicates (`text` & `text_long`), GSP, SHACL, restart
-  persistence, offline `tdb2.tdbquery`/`tdb2.tdbloader`/`jena.textindexer`/`tdb2.tdbcompact`, online `/$/compact/default`,
-  streaming backup + atomic cold restore DR drills, and S3 Object Lock WORM DR drills against `motoserver/moto`,
-  printing a capability coverage summary (`tests/capabilities.yaml`).
+  well-formedness, `entrypoint.sh` POSIX syntax (the sole shell script in the repo), version parity, local Python and
+  emulator preflight checks (`tests/dep_check.py`), and all CLI, backup, TLS, and enterprise auth modules (92 tests,
+  zero network calls).
+- **Container integration tests** (`uv run pytest -m integration -v`): verifies all 25 capabilities in
+  `tests/capabilities.yaml`, including the OCI contract, 4-role Shiro RBAC, fail-closed guards, SPARQL/Lucene/GSP/SHACL,
+  persistence, offline Jena CLI, `ConsoleJson` exceptions, streaming backup and atomic cold restore drills (`filesystem`,
+  AWS S3 WORM + KMS via pinned `moto`, Azure Blob + X25519 via pinned `azurite`), 3-topology TLS/mTLS DMZ setups via
+  pinned `caddy`, and enterprise JWT/EasyAuth Shiro RBAC. Emulator images are checked locally first and pulled only if
+  absent (`ci-tools.env`).
 
 ## Pre-Commit Hooks
 

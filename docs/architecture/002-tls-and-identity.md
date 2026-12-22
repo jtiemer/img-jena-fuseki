@@ -1,6 +1,6 @@
-# ADR: Transport Security (TLS/mTLS), DMZ Reverse-Proxy Topology, and Enterprise Identity in Apache Shiro
+# ADR-002: Transport Security (TLS/mTLS), DMZ Reverse-Proxy Topology, and Enterprise Identity in Apache Shiro
 
-- **Status**: Accepted (Epic `#8`, Issues `#18` and `#29`)
+- **Status**: Implemented (Epic [#8](https://github.com/jtiemer/perfectly-good-fuseki/issues/8), [#18](https://github.com/jtiemer/perfectly-good-fuseki/issues/18), [#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29))
 - **Date**: 2026-12-22
 - **Target Runtime**: `pgfuseki` (`v0.2.0+`, Apache Jena Fuseki `6.4.0`, Jetty `12` / Jakarta EE `11`, Apache Shiro `2.2.1`)
 
@@ -12,7 +12,7 @@
 Apache Shiro 4-role HTTP Basic RBAC (`admin`, `rw_user`, `ro_user`, `backup_user`) over plaintext HTTP (`:3030`).
 
 Enterprise deployments require two tightly coupled security capabilities without breaking simple local development:
-1. **Transport Security & DMZ Topology Support (`#18`)**:
+1. **Transport Security & DMZ Topology Support ([#18](https://github.com/jtiemer/perfectly-good-fuseki/issues/18))**:
    - Standalone deployments without an external proxy must terminate TLS/HTTPS directly inside Fuseki (`:8443`),
      supporting both standard Java keystores (PKCS12/JKS) and standard PEM certificate/key pairs (Let's Encrypt,
      cert-manager, Azure Key Vault CSI, corporate PKI).
@@ -20,7 +20,7 @@ Enterprise deployments require two tightly coupled security capabilities without
      Application Gateway, AWS ALB) must correctly honor `X-Forwarded-Proto` / `X-Forwarded-Host` / `X-Forwarded-For`
      only when explicitly opted in, and support optional **end-to-end TLS / mutual TLS (mTLS)** between proxy and
      Fuseki.
-2. **Dynamic Enterprise Identity (`#29`)**:
+2. **Dynamic Enterprise Identity ([#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29))**:
    - Organizations manage user lifecycle and group membership in a centralized Identity Provider (Azure Entra ID, AWS
      Cognito, Keycloak, Okta) — not static `[users]` lines in `shiro.ini`.
    - The Fuseki container must authenticate users dynamically at request time and map IdP group/role claims to Fuseki's
@@ -55,7 +55,7 @@ Verified directly against `fuseki-server.jar` in `pgfuseki:0.2.0`:
 
 ## Architecture Decisions
 
-### 1. Three Supported Deployment Topologies (`#18`)
+### 1. Three Supported Deployment Topologies ([#18](https://github.com/jtiemer/perfectly-good-fuseki/issues/18))
 
 ```mermaid
 flowchart LR
@@ -96,7 +96,7 @@ Two orthogonal, fail-closed switches govern transport behavior:
 
 ---
 
-### 2. Dynamic Enterprise Identity in Apache Shiro 2.2.1 (`#29`)
+### 2. Dynamic Enterprise Identity in Apache Shiro 2.2.1 ([#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29))
 
 #### Why Zero Static Users Are Needed
 In Apache Shiro, static `[users]` entries exist **only** because the default configuration uses `IniRealm`. Shiro's
@@ -123,7 +123,7 @@ sequenceDiagram
 When Alice is added to or removed from an Entra ID group / App Role or AWS Cognito group, her next token reflects the
 change immediately — **zero `shiro.ini` edits, zero container restarts**.
 
-#### Configurable Authentication Modes (`#29`)
+#### Configurable Authentication Modes ([#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29))
 
 Operators choose the exact authentication mode via `AUTH_MODE` (default: `basic`):
 
@@ -172,24 +172,10 @@ Fuseki host ports in Modes B and C):
 | **Mode A** | Direct Native HTTPS (`:8443`) | PKCS12 + PEM cert loading on `--read-only` rootfs, plaintext `:3030` closed, CA verification, TLS `HEALTHCHECK`, SPARQL Query/Update, Lucene fulltext, GSP, SHACL, Shiro RBAC, streaming HTTPS `pgfuseki data backup`, fail-closed startup guards. |
 | **Mode B** | Caddy HTTPS → `--internal` DMZ → Fuseki HTTP (`:3030`, `TRUST_PROXY_HEADERS=true`) | DMZ isolation (Fuseki unreachable directly from host), edge `X-Forwarded-*` stripping & forwarding, `Authorization` passthrough, SPARQL/Lucene/GSP/SHACL/RBAC, streaming HTTPS backup through Caddy. |
 | **Mode C** | Caddy HTTPS → `--internal` DMZ → Fuseki HTTPS/mTLS (`:8443`, `TLS_CLIENT_AUTH=need`, `TRUST_PROXY_HEADERS=true`) | End-to-end TLS + mTLS client-cert enforcement (direct/unauthenticated client cert rejected), full SPARQL/Lucene/GSP/SHACL/RBAC & streaming HTTPS backup through Caddy. |
-| **Adversarial Identity (`#29`)** | Local ephemeral OIDC/JWKS issuer + Caddy proxy across Modes A/B/C | Valid `admin`/`write`/`read`/`backup` JWTs, valid JWT with zero mapped groups (`403`), expired/wrong-aud/wrong-iss/tampered/`alg:none` JWTs (`401`), EasyAuth & `X-Forwarded-*` proxy headers with mTLS/shared-secret/VLAN opt-in, forged header rejection, hybrid `jwt+basic` mode. |
+| **Adversarial Identity ([#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29))** | Local ephemeral OIDC/JWKS issuer + Caddy proxy across Modes A/B/C | Valid `admin`/`write`/`read`/`backup` JWTs, valid JWT with zero mapped groups (`403`), expired/wrong-aud/wrong-iss/tampered/`alg:none` JWTs (`401`), EasyAuth & `X-Forwarded-*` proxy headers with mTLS/shared-secret/VLAN opt-in, forged header rejection, hybrid `jwt+basic` mode. |
 
 ---
+## Implemented Scope
 
-## Sequenced Implementation Plan
-
-1. **Issue `#18` (Transport Security, Native TLS/mTLS & DMZ Reverse-Proxy Readiness)**:
-   - Add `openssl` to Alpine Stage 2; add `/usr/local/bin/healthcheck.sh`; update `entrypoint.sh` to generate
-     `/fuseki/run/jetty.xml` supporting PKCS12/JKS, PEM (`tls.crt` + `tls.key`), mTLS (`TLS_CLIENT_AUTH`), and
-     `TRUST_PROXY_HEADERS` (`ForwardedRequestCustomizer`), plus custom `/fuseki/config/jetty.xml` override.
-   - Pin `CADDY_VERSION=2.11.9-alpine` in `ci-tools.env`, add local-first `caddy_image` fixture, and implement the
-     3-topology integration test suite (Modes A, B, C).
-   - Write comprehensive, step-by-step operator guide (`docs/operations/tls-and-proxy.md`) with copy-pasteable setups for
-     every topology and certificate format.
-2. **Issue `#29` (Enterprise Identity — Shiro Multi-Realm JWT/OIDC & Proxy-Header Auth)**:
-   - Build auditable `pgfuseki-shiro-auth.jar` in `Dockerfile` Stage 1 (`JwtAuthorizingRealm` + `ProxyHeaderRealm` +
-     `ProxyHeaderAuthFilter`) wired via `AUTH_MODE` in `entrypoint.sh`.
-   - Implement full legitimate + adversarial integration test suite across all 3 topologies with a local OIDC/JWKS
-     issuer and Caddy proxy.
-   - Write step-by-step Azure Entra ID (App Registration, App Roles vs. Security Groups, EasyAuth), AWS Cognito, and
-     hybrid backup-account operator walkthroughs (`docs/operations/enterprise-identity.md`).
+1. **[#18](https://github.com/jtiemer/perfectly-good-fuseki/issues/18)** — Native Jetty 12 HTTPS (`:8443`, PKCS12/JKS + PEM via `openssl`), optional mTLS (`TLS_CLIENT_AUTH`), `TRUST_PROXY_HEADERS` (`ForwardedRequestCustomizer`), TLS/mTLS `HEALTHCHECK`, pinned `caddy:2.11.9-alpine` 3-topology DMZ tests, and [tls-and-proxy.md](../operations/tls-and-proxy.md). *(Done)*
+2. **[#29](https://github.com/jtiemer/perfectly-good-fuseki/issues/29)** — Compiled `src/shiro-auth` -> `pgfuseki-shiro-auth.jar` (`JwtAuthorizingRealm`, `ProxyHeaderRealm`, `EnterpriseAuthFilter`), configurable `AUTH_MODE`, adversarial Caddy DMZ tests, and [enterprise-identity.md](../operations/enterprise-identity.md). *(Done)*

@@ -46,24 +46,28 @@ The image ships with:
     * `ro_user` / `change-me` (dataset read-only: query, GSP read, SHACL validation)
     * `backup_user` / `change-me` (dedicated backup role: strictly `GET /*/get` MVCC N-Quads export; denied on query, update, GSP write, SHACL, and admin)
 * Console and structured JSON logging via log4j2 (`Console` plain text and `ConsoleJson` single-line JSON)
-* Security defaults:
-    * Read-only root filesystem (`--read-only`)
-    * Non-privileged user `fuseki` (UID 10001, GID 10001)
-    * `/fuseki/data` and `/fuseki/run` writable; `/tmp` on `tmpfs`
+* Security & enterprise opt-ins:
+    * Read-only root filesystem (`--read-only`), non-root `fuseki` (`UID/GID 10001:10001`), `/fuseki/data` persistent volume, `/fuseki/run` & `/tmp` on `tmpfs`
+    * Optional native TLS/mTLS (`ENABLE_TLS=true`, port `8443`, PEM or PKCS12/JKS) & DMZ reverse-proxy support (`TRUST_PROXY_HEADERS=true`)
+    * Optional enterprise SSO (`AUTH_MODE=jwt|proxy-header|jwt+basic|proxy-header+basic`) for Azure Entra ID, AWS Cognito, and Azure EasyAuth
+    * Streaming backup & atomic cold restore (`pgfuseki data backup|verify|restore|prune|lifecycle-policy`) to filesystem, AWS S3 WORM, or Azure Blob / ADLS Gen2 with optional client-side AEAD encryption
 
 ## Documentation
 
-| Document                                                       | Contents                                                                     |
-|----------------------------------------------------------------|------------------------------------------------------------------------------|
-| [docs/architecture/overview.md](docs/architecture/overview.md) | Technology stack, security model, environment variables, API endpoints       |
-| [docs/architecture/backup-and-dr.md](docs/architecture/backup-and-dr.md) | Backup, restore, and ransomware-safe DR architecture (ADR)                   |
-| [docs/development/guide.md](docs/development/guide.md)         | Project structure, build/run workflows, pre-commit hooks, CI pipeline        |
-| [docs/operations/operations.md](docs/operations/operations.md) | Health checks, logging, backup/restore, authentication, hardening, CLI tools |
-| [docs/operations/runbook.md](docs/operations/runbook.md)       | Step-by-step local setup, verification commands, troubleshooting             |
-| [docs/ROADMAP.md](docs/ROADMAP.md)                             | Feature status, horizons, and linked GitHub issues                           |
-| [CHANGELOG.md](CHANGELOG.md)                                   | Version history (Keep a Changelog)                                           |
-| [SECURITY.md](SECURITY.md)                                     | Vulnerability reporting, SLSA provenance verification, CVE update cadence    |
-| [CONTRIBUTING.md](CONTRIBUTING.md)                             | Contribution rules, branch naming, commit conventions                        |
+| Document | Contents |
+|---|---|
+| [docs/FEATURES.md](docs/FEATURES.md) | Concise catalog of all implemented capabilities |
+| [docs/architecture/overview.md](docs/architecture/overview.md) | Stack, multi-stage build, security model, endpoints, env vars, ADR index |
+| [docs/architecture/001-backup-and-dr.md](docs/architecture/001-backup-and-dr.md) | ADR-001: Backup, restore, and ransomware-safe DR architecture |
+| [docs/architecture/002-tls-and-identity.md](docs/architecture/002-tls-and-identity.md) | ADR-002: TLS/mTLS, DMZ reverse proxies, and Shiro enterprise identity |
+| [docs/operations/operations.md](docs/operations/operations.md) | Health checks, logging, backup/restore, auth, hardening, Jena CLI tools |
+| [docs/operations/tls-and-proxy.md](docs/operations/tls-and-proxy.md) | Step-by-step TLS/mTLS (PEM & PKCS12/JKS) and Caddy DMZ proxy setups |
+| [docs/operations/enterprise-identity.md](docs/operations/enterprise-identity.md) | Step-by-step Azure Entra ID, AWS Cognito, EasyAuth, and hybrid Shiro SSO |
+| [docs/operations/runbook.md](docs/operations/runbook.md) | Local dev setup, verification commands, data management, troubleshooting |
+| [docs/development/guide.md](docs/development/guide.md) | Project structure, build/run workflows, pre-commit hooks, CI pipeline |
+| [CHANGELOG.md](CHANGELOG.md) | Version history (Keep a Changelog) |
+| [SECURITY.md](SECURITY.md) | Vulnerability reporting, SLSA provenance, SBOM verification, hardening |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution rules, branch naming, commit conventions |
 
 ---
 
@@ -91,7 +95,7 @@ with the shipped default credentials, pass `-e ALLOW_DEFAULT_CREDENTIALS=true` (
 
 Pre-built multi-arch images (`linux/amd64` and `linux/arm64`) are published to
 `ghcr.io/jtiemer/pgfuseki` exclusively from tagged SemVer releases (`vX.Y.Z`) after passing Python matrix checks,
-checksum-verified Trivy CVE scans, and all 14 integration tests on both native architectures.
+checksum-verified Trivy CVE scans, and all 25 integration capability tests on both native architectures.
 
 | Reference | Mutable? | Moves when… | Intended for |
 |---|---|---|---|
@@ -151,8 +155,9 @@ pgf ping
 uv run pytest -v
 ```
 
-**Container integration checks** (OCI contract, RBAC & fail-closed credentials, SPARQL query/update, graph isolation,
-Lucene `text`/`text_long`, GSP, SHACL, persistence, offline Jena CLI, config override, `ConsoleJson` exceptions):
+**Container integration checks** (25 capabilities: OCI contract, 4-role RBAC & fail-closed credentials, SPARQL,
+Lucene, GSP, SHACL, persistence, offline Jena CLI, `ConsoleJson`, streaming backup/restore DR, S3 WORM + KMS via
+`moto`, Azure Blob + X25519 via `azurite`, 3-topology TLS/mTLS Caddy DMZ, and enterprise JWT/EasyAuth Shiro RBAC):
 
 ```bash
 uv run pytest -m integration -v

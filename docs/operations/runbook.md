@@ -98,21 +98,31 @@ security, RDF/Lucene/GSP/SHACL, persistence, CLI, and JSON logging checks, and t
 uv run pytest -m integration -v
 ```
 
-Test coverage: OCI image contract, 3-role RBAC & fail-closed credentials, SPARQL `SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE`
-with content negotiation, SPARQL Update, named-graph isolation, Lucene search across all 5 configured predicates
-(`rdfs:label`, `skos:prefLabel`, `skos:altLabel`, `rdfs:comment`, `skos:definition`), GSP read/write/delete, SHACL
-validation, restart persistence, offline `tdb2.tdbquery`/`tdb2.tdbloader`/`jena.textindexer`/`tdb2.tdbcompact`,
-online `/$/compact/default`, config mount override, and `ConsoleJson` Java exception encoding.
+Coverage (25 capabilities in `tests/capabilities.yaml`): OCI contract, 4-role Shiro RBAC & fail-closed credentials,
+SPARQL `SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE` + content negotiation, SPARQL Update, named-graph isolation, Lucene
+(`rdfs:label`, `skos:prefLabel`, `skos:altLabel`, `rdfs:comment`, `skos:definition`), GSP read/write/delete, SHACL,
+restart persistence, offline Jena CLI (`tdb2.*`, `jena.textindexer`), online `/$/compact/default`, config overrides,
+`DATASET_NAME`, `ConsoleJson` exceptions, streaming backup & atomic cold restore DR drills (`filesystem`, S3 WORM +
+KMS against `moto`, Azure Blob + X25519 against `azurite`), 3-topology TLS/mTLS Caddy DMZ tests, and enterprise
+JWT/EasyAuth Shiro RBAC.
 
 ---
 
-## Data Management
+## Data Management (Backup, Verify, Restore, Prune)
 
-For transaction-safe backups, stop the container and use `tdb2.tdbbackup` (see
-[operations guide](operations.md#transaction-safe-backup-cli-tools)). Automated backup/restore tooling is tracked in
-issues `#31` and `#32`.
+```bash
+# Streaming MVCC backup (zero write freeze, zstd + dual SHA-256 manifest)
+PGFUSEKI_BACKUP_PASSWORD=change-me uv run pgfuseki data backup --target-dir ./backups --dev
 
----
+# List, verify, prune, and atomic cold restore (rebuilds TDB2 + Lucene)
+uv run pgfuseki data list --target-dir ./backups
+uv run pgfuseki data verify --target-dir ./backups --dataset default
+uv run pgfuseki data prune --target-dir ./backups --dry-run
+uv run pgfuseki data restore --mode cold --target-dir ./backups --dev
+```
+
+See [Operations Guide](operations.md#backup--restore) for AWS S3 WORM, Azure Blob / ADLS Gen2, client-side AEAD
+encryption, and cloud lifecycle policy JSON generation.
 
 ## Cleanup
 
