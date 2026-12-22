@@ -55,6 +55,7 @@ The image ships with:
 | Document                                                       | Contents                                                                     |
 |----------------------------------------------------------------|------------------------------------------------------------------------------|
 | [docs/architecture/overview.md](docs/architecture/overview.md) | Technology stack, security model, environment variables, API endpoints       |
+| [docs/architecture/backup-and-dr.md](docs/architecture/backup-and-dr.md) | Backup, restore, and ransomware-safe DR architecture (ADR)                   |
 | [docs/development/guide.md](docs/development/guide.md)         | Project structure, build/run workflows, pre-commit hooks, CI pipeline        |
 | [docs/operations/operations.md](docs/operations/operations.md) | Health checks, logging, backup/restore, authentication, hardening, CLI tools |
 | [docs/operations/runbook.md](docs/operations/runbook.md)       | Step-by-step local setup, verification commands, troubleshooting             |

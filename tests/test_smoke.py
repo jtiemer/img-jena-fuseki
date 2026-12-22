@@ -37,6 +37,7 @@ REQUIRED_FILES = [
     "LICENSE",
     "docs/ROADMAP.md",
     "docs/architecture/overview.md",
+    "docs/architecture/backup-and-dr.md",
     "docs/development/guide.md",
     "docs/operations/operations.md",
     "docs/operations/runbook.md",
