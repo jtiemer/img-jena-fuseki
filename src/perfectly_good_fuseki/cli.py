@@ -205,8 +205,20 @@ def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
         ("config_dir", "config_dir"),
         ("compression", "compression"),
         ("compression_level", "compression_level"),
+        ("target_type", "target_type"),
         ("target_dir", "target_dir"),
         ("target_prefix", "target_prefix"),
+        ("s3_bucket", "s3_bucket"),
+        ("s3_region", "s3_region"),
+        ("s3_endpoint", "s3_endpoint_url"),
+        ("s3_addressing_style", "s3_addressing_style"),
+        ("s3_sse", "s3_sse"),
+        ("s3_kms_key_id", "s3_kms_key_id"),
+        ("s3_access_key_id_ref", "s3_access_key_id_ref"),
+        ("s3_secret_access_key_ref", "s3_secret_access_key_ref"),
+        ("s3_session_token_ref", "s3_session_token_ref"),
+        ("s3_multipart_chunk_size_mb", "s3_multipart_chunk_size_mb"),
+        ("s3_ca_bundle", "s3_ca_bundle"),
         ("log_format", "log_format"),
     ):
         val = getattr(args, attr, None)
@@ -219,6 +231,8 @@ def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
         overrides["all_datasets"] = True
     if getattr(args, "insecure", False):
         overrides["verify_tls"] = False
+    if getattr(args, "s3_insecure", False):
+        overrides["s3_verify_tls"] = False
     return overrides
 
 
@@ -567,6 +581,61 @@ def _cmd_help(args: argparse.Namespace, command_parsers: dict[str, argparse.Argu
     return 0
 
 
+def _add_backup_target_args(parser: argparse.ArgumentParser) -> None:
+    """Register shared filesystem and S3 backup target CLI flags on `data backup|list|verify|restore`."""
+    parser.add_argument(
+        "--target-type",
+        choices=["filesystem", "s3"],
+        default=None,
+        help="Backup target backend (default: filesystem, or s3 when --s3-bucket is provided).",
+    )
+    parser.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
+    parser.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    parser.add_argument("--s3-bucket", default=None, help="S3 bucket name (for --target-type s3).")
+    parser.add_argument("--s3-region", default=None, help="AWS region for S3 target (default: us-east-1).")
+    parser.add_argument(
+        "--s3-endpoint",
+        default=None,
+        help="Custom S3 endpoint URL (for Moto, MinIO, RustFS, Garage, or AWS VPC endpoints).",
+    )
+    parser.add_argument(
+        "--s3-addressing-style",
+        choices=["auto", "path", "virtual"],
+        default=None,
+        help="S3 bucket addressing style (default: auto).",
+    )
+    parser.add_argument(
+        "--s3-sse",
+        choices=["AES256", "aws:kms"],
+        default=None,
+        help="S3 server-side encryption mode (AES256 or aws:kms).",
+    )
+    parser.add_argument("--s3-kms-key-id", default=None, help="KMS key ID/ARN when --s3-sse aws:kms is enabled.")
+    parser.add_argument(
+        "--s3-access-key-id-ref",
+        default=None,
+        help="Secret reference for S3 access key ID (env://VAR or file:///path; defaults to IAM/STS chain).",
+    )
+    parser.add_argument(
+        "--s3-secret-access-key-ref",
+        default=None,
+        help="Secret reference for S3 secret access key (env://VAR or file:///path).",
+    )
+    parser.add_argument(
+        "--s3-session-token-ref",
+        default=None,
+        help="Optional secret reference for temporary STS session token (env://VAR or file:///path).",
+    )
+    parser.add_argument(
+        "--s3-multipart-chunk-size-mb",
+        type=int,
+        default=None,
+        help="S3 multipart upload part size in MiB (>= 5, default: 8).",
+    )
+    parser.add_argument("--s3-ca-bundle", default=None, help="Custom CA certificate bundle path for S3 HTTPS.")
+    parser.add_argument("--s3-insecure", action="store_true", help="Disable TLS verification for custom S3 endpoint.")
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
     parser = argparse.ArgumentParser(
         prog="pgfuseki",
@@ -770,8 +839,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         default=None,
         help="Secret reference for admin password (env://VAR or file:///path).",
     )
-    p_dbackup.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
-    p_dbackup.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    _add_backup_target_args(p_dbackup)
     p_dbackup.add_argument("--compression", choices=["zstd", "gzip", "none"], default=None, help="Compression codec.")
     p_dbackup.add_argument(
         "--compression-level", type=int, default=None, help="Compression level (zstd 1-19, gzip 1-9)."
@@ -793,8 +861,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
 
     p_dlist = data_sub.add_parser("list", help="List available backup manifests in the configured target.")
     p_dlist.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
-    p_dlist.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
-    p_dlist.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    _add_backup_target_args(p_dlist)
     p_dlist.add_argument("--dataset", default=None, help="Filter backups by dataset name.")
     p_dlist.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_dlist.set_defaults(handler=_cmd_data_list)
@@ -803,8 +870,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dverify.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
     p_dverify.add_argument("--manifest", default=None, help="Explicit manifest key to verify (default: latest).")
     p_dverify.add_argument("--dataset", default=None, help="Dataset name when verifying the latest backup.")
-    p_dverify.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
-    p_dverify.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    _add_backup_target_args(p_dverify)
     p_dverify.add_argument(
         "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
     )
@@ -832,8 +898,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         action="store_true",
         help="Required acknowledgement for --mode live because PUT /{dataset}/data does not clear Lucene.",
     )
-    p_drestore.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
-    p_drestore.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    _add_backup_target_args(p_drestore)
     p_drestore.add_argument("--volume", default=None, help="Target container volume for --mode cold.")
     p_drestore.add_argument("--data-dir", default=None, help="Target host data directory for --mode cold.")
     p_drestore.add_argument("--config-dir", default=None, help="Host config directory containing config.ttl.")

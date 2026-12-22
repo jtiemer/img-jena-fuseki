@@ -67,6 +67,27 @@ Unified GFS retention schedules (`retention.tiers`: `yearly` / `monthly` / `week
 `retain_days`, `keep_count`, `lock_mode`, `storage_class`) resolve automatically in `retention.timezone` or can be
 overridden with `--tier <name>` / `PGFUSEKI_BACKUP_TIER`.
 
+### AWS S3 Target with Object Lock WORM (`--target-type s3`)
+
+Install the optional S3 dependency (`pip install 'perfectly-good-fuseki[s3]'`, already included in `uv sync --group dev`)
+to stream backups directly to AWS S3 or S3-compatible endpoints (Moto, MinIO, RustFS, Garage) with strictly write-only
+backup permissions (`s3:PutObject`, `s3:PutObjectTagging`, `s3:PutObjectRetention` — never `s3:DeleteObject` or
+`s3:GetObject`):
+
+```bash
+export PGFUSEKI_BACKUP_PASSWORD="your-backup-user-password"
+pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
+  --target-type s3 --s3-bucket my-worm-backups --s3-region eu-central-1 \
+  --s3-sse aws:kms --s3-kms-key-id alias/fuseki-backups
+```
+
+- Automatically switches from single-part `PutObject` to bounded-memory streaming multipart uploads when payloads exceed
+  `multipart_chunk_size_mb` (default `8` MiB, minimum `5` MiB).
+- Stamps every payload and companion manifest with GFS tags (`tier=<tier>&dataset=<dataset>`), `StorageClass`, optional
+  SSE (`AES256` / `aws:kms`), and S3 Object Lock retention (`COMPLIANCE` or `GOVERNANCE` with `RetainUntilDate`).
+- Uses standard AWS IAM/STS/IRSA/IMDS credentials by default; static keys, when required for S3-compatible endpoints,
+  must be supplied via `PGFUSEKI_BACKUP_S3_*` env vars or `env://`/`file://` secret references.
+
 ### Atomic Cold Restore (Default & Recommended)
 
 Verifies both `payload_sha256` and `plaintext_sha256` before touching live data, bulk-loads into a clean staging

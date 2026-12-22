@@ -9,7 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-from perfectly_good_fuseki.backup.config import FilesystemTargetConfig, TargetConfig, validate_dataset_name
+from perfectly_good_fuseki.backup.config import (
+    FilesystemTargetConfig,
+    S3TargetConfig,
+    TargetConfig,
+    validate_dataset_name,
+)
 from perfectly_good_fuseki.backup.manifest import (
     MANIFEST_SUFFIX,
     BackupManifest,
@@ -190,4 +195,8 @@ def create_target(cfg: TargetConfig) -> BackupTarget:
     """Instantiate the configured `BackupTarget` adapter."""
     if isinstance(cfg, FilesystemTargetConfig):
         return FilesystemBackupTarget(cfg.path, prefix=cfg.prefix)
+    if isinstance(cfg, S3TargetConfig):
+        from perfectly_good_fuseki.backup.s3_target import S3BackupTarget
+
+        return S3BackupTarget(cfg)
     raise TargetError(f"unsupported target configuration: {cfg!r}")

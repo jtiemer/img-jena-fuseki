@@ -37,7 +37,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | **Data Operations** | Backup, restore, & ransomware-safe DR architecture ADR (`docs/architecture/backup-and-dr.md`) | Done | `#139` |
 | | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & dedicated `backup_user` role | Done | `#140` |
 | | Core streaming `zstd` backup/restore engine, manifests, & `filesystem` target | Done | `#141` |
-| | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Next | `#142` |
+| | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Done | `#142` |
 | | Non-WORM retention pruning, S3 Lifecycle templates, & client-side AEAD encryption | Planned | `#33`, `#143` |
 | | Azure Blob / ADLS Gen2 target adapter + Azurite CI DR drill | Planned | `#34` |
 | **DevEx & Testing** | Repo-local Python dev CLI (`uv run pgfuseki`) replacing dev Bash scripts | Done | — |
@@ -58,11 +58,10 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 ### Next (Active Focus)
 
-1. **Transaction-Safe Backup, Restore & Ransomware-Safe DR (`#140`, `#141`, `#142`)**
-   - Wire `FUSEKI_BACKUPS` symlink in `entrypoint.sh` (`#140`).
-   - Build the external Python streaming backup & atomic cold/live restore engine with `zstd`, verified JSON manifests,
-     and `filesystem` target (`#141`), followed by the AWS S3 target with Object Lock WORM, GFS tiers, and automated
-     `motoserver/moto` end-to-end DR drills (`#142`).
+1. **Transaction-Safe Backup, Restore & Ransomware-Safe DR (`#33`, `#143`, `#34`)**
+   - Core engine (`#141`), `FUSEKI_BACKUPS` + `backup_user` (`#140`), and AWS S3 WORM target + Moto DR drill (`#142`)
+     are complete; next follow-ons add opt-in non-WORM pruning + S3 Lifecycle templates (`#33`), client-side streaming
+     AEAD encryption (`#143`), and Azure Blob / ADLS Gen2 target (`#34`).
 2. **Production Deployment Templates & Automated Rollouts (`#91`)**
    - Build on the parameterized multi-arch registry publish pipeline (`#126`) by shipping adaptable deployment
      templates (Compose / Podman Quadlet / Kubernetes StatefulSet) with scheduled update checks and configurable

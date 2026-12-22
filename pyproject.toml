@@ -12,6 +12,11 @@ requires-python = ">=3.14"
 authors = [{ name = "jtiemer" }]
 dependencies = []
 
+[project.optional-dependencies]
+s3 = [
+    "boto3>=1.35",
+]
+
 [project.urls]
 Homepage = "https://github.com/jtiemer/perfectly-good-fuseki"
 Repository = "https://github.com/jtiemer/perfectly-good-fuseki"
@@ -23,6 +28,7 @@ pgf = "perfectly_good_fuseki.cli:main"
 
 [dependency-groups]
 dev = [
+    "boto3>=1.35",
     "commitizen>=4.10.1",
     "pre-commit>=4.3.0",
     "pytest>=8.0",

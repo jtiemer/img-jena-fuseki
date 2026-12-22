@@ -16,3 +16,4 @@ capabilities:
   jena_cli_offline: "Bundled Apache Jena CLI tools (offline tdb2.tdbquery, tdb2.tdbloader, jena.textindexer, tdb2.tdbcompact + online /$/compact)"
   json_logging_exceptions: "Structured ConsoleJson single-line JSON logging including Java stack traces"
   backup_restore_dr: "Streaming backup (http-stream/admin-api/offline-tdb2, zstd, dual SHA-256 manifest) and atomic cold restore with Lucene rebuild"
+  s3_worm_backup_dr: "AWS S3 target with Object Lock COMPLIANCE WORM, GFS tags, multipart streaming, and fresh-container DR restore against motoserver/moto"
