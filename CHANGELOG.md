@@ -48,6 +48,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   `tmpfs`), optional mTLS (`TLS_CLIENT_AUTH=want|need`), opt-in `TRUST_PROXY_HEADERS=true`
   (`ForwardedRequestCustomizer`), TLS/mTLS-aware `HEALTHCHECK`, pinned `CADDY_VERSION=2.11.9-alpine` 3-topology DMZ
   integration tests, and step-by-step operator guide (`docs/operations/tls-and-proxy.md`) (#18).
+- Compiled Apache Shiro `2.2.1` enterprise identity plugin (`src/shiro-auth` -> `pgfuseki-shiro-auth.jar`) supporting
+  opt-in `AUTH_MODE=basic|jwt|proxy-header|jwt+basic|proxy-header+basic` with stateless RS256/ES256 JWKS validation,
+  dynamic group/role-to-Fuseki-role mapping (Azure Entra ID App Roles/Security Groups, AWS Cognito `cognito:groups`),
+  Azure EasyAuth `X-MS-CLIENT-PRINCIPAL` and `X-Forwarded-User`/`X-Forwarded-Groups` with fail-closed mTLS / shared
+  secret / VLAN opt-in guards, adversarial Caddy DMZ integration tests, and step-by-step operator guide
+  (`docs/operations/enterprise-identity.md`) (#29).
 
 ## [0.2.0] - 2026-12-21
 

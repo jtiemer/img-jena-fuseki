@@ -22,3 +22,5 @@ capabilities:
   tls_native_https: "Mode A: Direct native Jetty HTTPS (:8443) with PKCS12 and PEM certs, plaintext closed, TLS HEALTHCHECK, RBAC, and HTTPS backup"
   dmz_proxy_https_to_http: "Mode B: Caddy HTTPS edge proxy -> --internal DMZ Fuseki HTTP (:3030) with TRUST_PROXY_HEADERS, RBAC, SPARQL/Lucene/GSP/SHACL, and HTTPS backup"
   dmz_proxy_end_to_end_mtls: "Mode C: Caddy HTTPS edge proxy -> --internal DMZ Fuseki HTTPS/mTLS (:8443, TLS_CLIENT_AUTH=need) rejecting unauthenticated clients + full API/backup drill"
+  enterprise_jwt_shiro_rbac: "Stateless RS256 Bearer JWT + JWKS validation in Shiro 2.2.1 with dynamic group-to-role mapping, hybrid jwt+basic, and adversarial 401/403 checks behind Caddy DMZ"
+  enterprise_proxy_header_auth: "Proxy-asserted identity (X-Forwarded-User/Groups & Azure EasyAuth X-MS-CLIENT-PRINCIPAL) gated by mTLS/shared secret with fail-closed forged-header rejection"

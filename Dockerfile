@@ -79,6 +79,18 @@ RUN mkdir -p /fuseki/jena-cli \
 RUN find /fuseki -type f \( -name "*.bat" -o -name "*.cmd" -o -name "*.exe" \) -delete \
     && rm -rf /fuseki/app/fuseki-server.bat /fuseki/jena-cli/bat
 
+
+# Compile minimal Apache Shiro 2.2.1 enterprise auth plugin (JWT/JWKS + Proxy-Header realms)
+# against Fuseki's bundled Shiro/Servlet/Gson classes before jdeps/jlink so java.net.http is included.
+COPY src/shiro-auth /tmp/shiro-auth-src
+#hadolint ignore=SC2046
+RUN mkdir -p /tmp/shiro-auth-classes \
+    && javac \
+      -cp /fuseki/app/fuseki-server.jar \
+      -d /tmp/shiro-auth-classes \
+      $(find /tmp/shiro-auth-src -name "*.java") \
+    && jar cf /fuseki/app/pgfuseki-shiro-auth.jar -C /tmp/shiro-auth-classes . \
+    && rm -rf /tmp/shiro-auth-src /tmp/shiro-auth-classes
 # Build custom minimal JRE using jdeps + jlink
 #hadolint ignore=SC2046
 RUN JAVA_SPEC_VER=$(java -XshowSettings:properties -version 2>&1 \
