@@ -1,12 +1,18 @@
 """End-to-end container integration tests (run via `uv run pytest -m integration -v`)."""
 
+import base64
+import contextlib
 import gzip
+import ipaddress
 import json
 import re
 import shutil
+import ssl
 import subprocess
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
@@ -2389,3 +2395,655 @@ def test_azure_blob_backup_encrypted_and_cold_restore_dr_drill(
         teardown_ephemeral(runtime, container=dr_cname, volume=dr_vname)
         teardown_ephemeral(runtime, container=src_cname, volume=src_vname)
         teardown_ephemeral(runtime, container=az_cname)
+
+
+# ── Tier 5: Transport Security (Mode A Native TLS, Mode B DMZ Proxy, Mode C DMZ End-to-End mTLS) ──
+
+
+def _generate_ephemeral_pki(base_dir: Path, *, server_dns_names: tuple[str, ...]) -> dict[str, Path]:
+    """Generate an ephemeral Root CA, server cert (PEM + PKCS12), proxy cert, and mTLS client cert."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    base_dir.mkdir(parents=True, exist_ok=True)
+    base_dir.chmod(0o755)
+    now = datetime.now(UTC)
+
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "pgfuseki-it-ca")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                key_encipherment=False,
+                content_commitment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    def _issue_leaf(cn: str, *, dns_names: tuple[str, ...], client_auth: bool = False) -> tuple[Any, Any]:
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+            .issuer_name(ca_cert.subject)
+            .public_key(leaf_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(days=2))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        )
+        san_entries: list[x509.GeneralName] = [
+            x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+            *[x509.DNSName(name) for name in dns_names],
+        ]
+        builder = builder.add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False
+        )
+        builder = builder.add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False
+        )
+        ekus = [ExtendedKeyUsageOID.CLIENT_AUTH] if client_auth else [ExtendedKeyUsageOID.SERVER_AUTH]
+        builder = builder.add_extension(x509.ExtendedKeyUsage(ekus), critical=False)
+        return leaf_key, builder.sign(ca_key, hashes.SHA256())
+
+    srv_key, srv_cert = _issue_leaf("pgfuseki-server", dns_names=("localhost", *server_dns_names))
+    proxy_key, proxy_cert = _issue_leaf("caddy-edge", dns_names=("localhost",))
+    cli_key, cli_cert = _issue_leaf("caddy-mtls-client", dns_names=("caddy",), client_auth=True)
+
+    def _write_readable(path: Path, data: bytes) -> Path:
+        path.write_bytes(data)
+        path.chmod(0o644)
+        return path
+
+    ca_crt_path = _write_readable(base_dir / "ca.crt", ca_cert.public_bytes(serialization.Encoding.PEM))
+    srv_crt_path = _write_readable(base_dir / "server.crt", srv_cert.public_bytes(serialization.Encoding.PEM))
+    srv_key_path = _write_readable(
+        base_dir / "server.key",
+        srv_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+    ks_password = "it-p12-pass&<1>"
+    p12_bytes = pkcs12.serialize_key_and_certificates(
+        name=b"fuseki",
+        key=srv_key,
+        cert=srv_cert,
+        cas=[ca_cert],
+        encryption_algorithm=serialization.BestAvailableEncryption(ks_password.encode("utf-8")),
+    )
+    p12_path = _write_readable(base_dir / "server.p12", p12_bytes)
+    p12_pass_path = _write_readable(base_dir / "server.p12.pass", f"{ks_password}\n".encode())
+
+    proxy_crt_path = _write_readable(base_dir / "proxy.crt", proxy_cert.public_bytes(serialization.Encoding.PEM))
+    proxy_key_path = _write_readable(
+        base_dir / "proxy.key",
+        proxy_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+    cli_crt_path = _write_readable(base_dir / "client.crt", cli_cert.public_bytes(serialization.Encoding.PEM))
+    cli_key_path = _write_readable(
+        base_dir / "client.key",
+        cli_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+
+    return {
+        "ca_crt": ca_crt_path,
+        "srv_crt": srv_crt_path,
+        "srv_key": srv_key_path,
+        "p12": p12_path,
+        "p12_pass": p12_pass_path,
+        "proxy_crt": proxy_crt_path,
+        "proxy_key": proxy_key_path,
+        "cli_crt": cli_crt_path,
+        "cli_key": cli_key_path,
+    }
+
+
+def _https_request(
+    base_url: str,
+    method: str,
+    path: str,
+    *,
+    ca_bundle: Path,
+    auth: tuple[str, str] | None = None,
+    body: bytes | str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, str]:
+    req_headers = dict(headers or {})
+    if auth is not None:
+        token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode("ascii")
+        req_headers["Authorization"] = f"Basic {token}"
+    data = body.encode("utf-8") if isinstance(body, str) else body
+    req = urllib.request.Request(  # noqa: S310
+        f"{base_url.rstrip('/')}{path}", data=data, headers=req_headers, method=method
+    )
+    ctx = ssl.create_default_context(cafile=str(ca_bundle))
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:  # noqa: S310
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read().decode("utf-8", errors="replace")
+
+
+def _wait_for_https_ping(base_url: str, ca_bundle: Path, *, timeout: float = 45.0) -> None:
+    deadline = time.monotonic() + timeout
+    last_err = "no response"
+    while time.monotonic() < deadline:
+        try:
+            status, _ = _https_request(base_url, "GET", "/$/ping", ca_bundle=ca_bundle, timeout=3.0)
+            if status == 200:
+                return
+            last_err = f"HTTP {status}"
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(0.4)
+    pytest.fail(f"HTTPS endpoint {base_url}/$/ping did not become healthy within {timeout}s ({last_err})")
+
+
+def _verify_https_api_rbac_and_backup_surface(
+    base_url: str,
+    ca_bundle: Path,
+    backup_dir: Path,
+    *,
+    marker_term: str,
+) -> None:
+    """Exercise full interactive Fuseki API + Shiro RBAC + streaming HTTPS backup over a TLS/proxy topology."""
+    # 1. Unauthenticated /$/ping succeeds; protected endpoints reject anonymous with 401.
+    st_ping, _ = _https_request(base_url, "GET", "/$/ping", ca_bundle=ca_bundle)
+    assert st_ping == 200
+    st_anon, _ = _https_request(base_url, "GET", "/default/query?query=ASK%20%7B%7D", ca_bundle=ca_bundle)
+    assert st_anon == 401
+
+    # 2. Verify real CA verification: connecting WITHOUT ca_bundle must fail TLS verification!
+    with pytest.raises((urllib.error.URLError, ssl.SSLError)):
+        urllib.request.urlopen(f"{base_url}/$/ping", timeout=5.0)  # noqa: S310
+
+    # 3. Shiro RBAC: ro_user & backup_user denied on /update (403); rw_user allowed (200/204).
+    update_sparql = (
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+        f'INSERT DATA {{ <http://example.org/tls/{marker_term}> rdfs:label "{marker_term} secure graph term" . }}'
+    )
+    upd_body = urllib.parse.urlencode({"update": update_sparql})
+    upd_hdr = {"Content-Type": "application/x-www-form-urlencoded"}
+    st_ro = _https_request(
+        base_url, "POST", "/default/update", ca_bundle=ca_bundle, auth=RO_USER_AUTH, body=upd_body, headers=upd_hdr
+    )[0]
+    st_bk = _https_request(
+        base_url, "POST", "/default/update", ca_bundle=ca_bundle, auth=BACKUP_USER_AUTH, body=upd_body, headers=upd_hdr
+    )[0]
+    st_rw = _https_request(
+        base_url, "POST", "/default/update", ca_bundle=ca_bundle, auth=RW_USER_AUTH, body=upd_body, headers=upd_hdr
+    )[0]
+    assert st_ro == 403
+    assert st_bk == 403
+    assert st_rw in {200, 204}
+
+    # 4. SPARQL Query + Lucene fulltext search works through TLS/proxy (ro_user allowed, backup_user denied).
+    q_lucene = urllib.parse.urlencode(
+        {"query": f'PREFIX text: <http://jena.apache.org/text#> SELECT ?s WHERE {{ ?s text:query "{marker_term}" }}'}
+    )
+    st_bk_q, _ = _https_request(
+        base_url, "GET", f"/default/query?{q_lucene}", ca_bundle=ca_bundle, auth=BACKUP_USER_AUTH
+    )
+    assert st_bk_q == 403
+    st_q, body_q = _https_request(
+        base_url,
+        "GET",
+        f"/default/query?{q_lucene}",
+        ca_bundle=ca_bundle,
+        auth=RO_USER_AUTH,
+        headers={"Accept": "application/sparql-results+json"},
+    )
+    assert st_q == 200
+    assert [r["s"]["value"] for r in json.loads(body_q)["results"]["bindings"]] == [
+        f"http://example.org/tls/{marker_term}"
+    ]
+
+    # 5. GSP read + SHACL validation over TLS/proxy.
+    st_gsp, body_gsp = _https_request(
+        base_url,
+        "GET",
+        "/default/get",
+        ca_bundle=ca_bundle,
+        auth=BACKUP_USER_AUTH,
+        headers={"Accept": "application/n-quads"},
+    )
+    assert st_gsp == 200 and f"http://example.org/tls/{marker_term}" in body_gsp
+
+    shacl_shape = (
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        "[] a sh:NodeShape ; sh:targetSubjectsOf rdfs:label ; sh:property [ sh:path rdfs:label ; sh:minCount 1 ] .\n"
+    )
+    st_shacl, body_shacl = _https_request(
+        base_url,
+        "POST",
+        "/default/shacl?graph=default",
+        ca_bundle=ca_bundle,
+        auth=RO_USER_AUTH,
+        body=shacl_shape,
+        headers={"Content-Type": "text/turtle", "Accept": "text/turtle"},
+    )
+    assert st_shacl == 200 and "sh:conforms" in body_shacl
+
+    # 6. Admin endpoint enforces admin role.
+    assert _https_request(base_url, "GET", "/$/server", ca_bundle=ca_bundle, auth=RW_USER_AUTH)[0] == 403
+    assert _https_request(base_url, "GET", "/$/server", ca_bundle=ca_bundle, auth=ADMIN_AUTH)[0] == 200
+
+    # 7. Streaming HTTPS backup using dedicated backup_user + CA bundle verification.
+    cfg = BackupConfig(
+        source=FusekiSourceConfig(
+            mode="http-stream",
+            url=base_url,
+            datasets=("default",),
+            username=BACKUP_USER_AUTH[0],
+            password=SecretRef("direct", BACKUP_USER_AUTH[1]),
+            verify_tls=True,
+            ca_bundle=ca_bundle,
+        ),
+        target=FilesystemTargetConfig(path=backup_dir, prefix=marker_term),
+    )
+    results = run_backup(cfg)
+    assert len(results) == 1 and results[0].manifest.quad_count >= 1
+    assert verify_backup(cfg, manifest_key=results[0].manifest_key).stats.plaintext_bytes > 0
+
+
+@pytest.mark.capability("tls_native_https")
+def test_mode_a_native_tls_pkcs12_pem_healthcheck_and_guards(runtime: str, test_image: str, tmp_path: Path) -> None:
+    """Mode A: Direct native Jetty HTTPS (:8443) with PKCS12 + PEM certs, closed :3030, and fail-closed guards."""
+    pki = _generate_ephemeral_pki(tmp_path / "pki", server_dns_names=("pgfuseki",))
+    labels = ephemeral_label_args()
+    suffix = uuid.uuid4().hex[:8]
+
+    # 1. Fail-closed startup guard: ENABLE_TLS=true without cert/keystore exits non-zero cleanly.
+    bad_run = run_cmd(
+        [
+            runtime,
+            "run",
+            "--rm",
+            *labels,
+            "-e",
+            "ALLOW_DEFAULT_CREDENTIALS=true",
+            "-e",
+            "ENABLE_TLS=true",
+            test_image,
+        ],
+        check=False,
+        capture=True,
+    )
+    assert bad_run.returncode != 0
+    assert "ENABLE_TLS=true requires" in (bad_run.stdout + bad_run.stderr)
+
+    # 2. Native HTTPS using PKCS12 keystore + password file (with XML special chars &<1>!).
+    cname_p12 = f"pgfuseki-it-tls-p12-{suffix}"
+    https_port = find_free_port(DEFAULT_HOST, 8450)
+    http_port = find_free_port(DEFAULT_HOST, 3150)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                cname_p12,
+                *labels,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "ENABLE_TLS=true",
+                "-e",
+                "TLS_KEYSTORE_PATH=/fuseki/tls/server.p12",
+                "-e",
+                "TLS_KEYSTORE_PASSWORD_FILE=/fuseki/tls/server.p12.pass",
+                "-v",
+                f"{pki['ca_crt'].parent}:/fuseki/tls:ro",
+                "-p",
+                f"127.0.0.1:{https_port}:8443",
+                "-p",
+                f"127.0.0.1:{http_port}:3030",
+                test_image,
+            ],
+            capture=True,
+        )
+        base_url = f"https://127.0.0.1:{https_port}"
+        _wait_for_https_ping(base_url, pki["ca_crt"])
+
+        # Plaintext :3030 must be closed (no accidental cleartext fallback when ENABLE_TLS=true).
+        assert http_request(DEFAULT_HOST, http_port, "GET", "/$/ping", timeout=2.0) is None
+
+        # TLS HEALTHCHECK command inside the container must succeed!
+        hc = run_cmd(
+            [
+                runtime,
+                "exec",
+                cname_p12,
+                "sh",
+                "-c",
+                'curl -fsSk "https://127.0.0.1:${TLS_PORT:-8443}/$/ping"',
+            ],
+            capture=True,
+        )
+        assert hc.returncode == 0
+
+        _verify_https_api_rbac_and_backup_surface(base_url, pki["ca_crt"], tmp_path / "bk-p12", marker_term="modeap12")
+    finally:
+        teardown_ephemeral(runtime, container=cname_p12)
+
+    # 3. Native HTTPS using PEM cert + key (ephemeral PKCS12 assembled on /fuseki/run tmpfs under --read-only!).
+    cname_pem = f"pgfuseki-it-tls-pem-{suffix}"
+    pem_port = find_free_port(DEFAULT_HOST, 8460)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                cname_pem,
+                *labels,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "ENABLE_TLS=true",
+                "-e",
+                "TLS_CERT_PATH=/fuseki/tls/server.crt",
+                "-e",
+                "TLS_KEY_PATH=/fuseki/tls/server.key",
+                "-v",
+                f"{pki['ca_crt'].parent}:/fuseki/tls:ro",
+                "-p",
+                f"127.0.0.1:{pem_port}:8443",
+                test_image,
+            ],
+            capture=True,
+        )
+        pem_url = f"https://127.0.0.1:{pem_port}"
+        _wait_for_https_ping(pem_url, pki["ca_crt"])
+        _verify_https_api_rbac_and_backup_surface(pem_url, pki["ca_crt"], tmp_path / "bk-pem", marker_term="modeapem")
+    finally:
+        teardown_ephemeral(runtime, container=cname_pem)
+
+
+@pytest.mark.capability("dmz_proxy_https_to_http")
+def test_mode_b_dmz_caddy_https_to_http_full_surface(
+    runtime: str, test_image: str, caddy_image: str, tmp_path: Path
+) -> None:
+    """Mode B: Caddy HTTPS edge proxy -> --internal DMZ Fuseki HTTP (:3030) with TRUST_PROXY_HEADERS=true."""
+    suffix = uuid.uuid4().hex[:8]
+    edge_net = f"pgfuseki-it-edgeb-{suffix}"
+    dmz_net = f"pgfuseki-it-dmzb-{suffix}"
+    fuseki_cname = f"pgfuseki-it-dmzb-db-{suffix}"
+    caddy_cname = f"pgfuseki-it-dmzb-caddy-{suffix}"
+    proxy_port = find_free_port(DEFAULT_HOST, 8470)
+    labels = ephemeral_label_args()
+
+    pki = _generate_ephemeral_pki(tmp_path / "pki", server_dns_names=(fuseki_cname,))
+    caddyfile = tmp_path / "Caddyfile"
+    caddyfile.write_text(
+        f"""{{
+    auto_https off
+    admin off
+}}
+https://:8443 {{
+    tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
+    reverse_proxy http://{fuseki_cname}:3030
+}}
+""",
+        encoding="utf-8",
+    )
+    caddyfile.chmod(0o644)
+
+    run_cmd([runtime, "network", "create", *labels, edge_net], capture=True)
+    run_cmd([runtime, "network", "create", "--internal", *labels, dmz_net], capture=True)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                fuseki_cname,
+                *labels,
+                "--network",
+                dmz_net,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "TRUST_PROXY_HEADERS=true",
+                test_image,
+            ],
+            capture=True,
+        )
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                caddy_cname,
+                *labels,
+                "--network",
+                edge_net,
+                "-p",
+                f"127.0.0.1:{proxy_port}:8443",
+                "-v",
+                f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                "-v",
+                f"{pki['ca_crt'].parent}:/etc/caddy/certs:ro",
+                caddy_image,
+            ],
+            capture=True,
+        )
+        run_cmd([runtime, "network", "connect", dmz_net, caddy_cname], capture=True)
+
+        inspected = json.loads(run_cmd([runtime, "inspect", fuseki_cname], capture=True).stdout)[0]
+        assert all(v is None for v in (inspected.get("NetworkSettings", {}).get("Ports") or {}).values())
+
+        proxy_url = f"https://127.0.0.1:{proxy_port}"
+        _wait_for_https_ping(proxy_url, pki["ca_crt"])
+        _verify_https_api_rbac_and_backup_surface(
+            proxy_url, pki["ca_crt"], tmp_path / "bk-modeb", marker_term="modebdmz"
+        )
+    finally:
+        teardown_ephemeral(runtime, container=caddy_cname)
+        teardown_ephemeral(runtime, container=fuseki_cname)
+        with contextlib.suppress(Exception):
+            run_cmd([runtime, "network", "rm", dmz_net], check=False, capture=True)
+        with contextlib.suppress(Exception):
+            run_cmd([runtime, "network", "rm", edge_net], check=False, capture=True)
+
+
+@pytest.mark.capability("dmz_proxy_end_to_end_mtls")
+def test_mode_c_dmz_caddy_end_to_end_mtls_full_surface(
+    runtime: str, test_image: str, caddy_image: str, tmp_path: Path
+) -> None:
+    """Mode C: Caddy HTTPS edge -> --internal DMZ Fuseki HTTPS/mTLS (:8443, TLS_CLIENT_AUTH=need) + rogue rejection."""
+    suffix = uuid.uuid4().hex[:8]
+    edge_net = f"pgfuseki-it-edgec-{suffix}"
+    dmz_net = f"pgfuseki-it-dmzc-{suffix}"
+    fuseki_cname = f"pgfuseki-it-dmzc-db-{suffix}"
+    caddy_cname = f"pgfuseki-it-dmzc-caddy-{suffix}"
+    proxy_port = find_free_port(DEFAULT_HOST, 8480)
+    labels = ephemeral_label_args()
+
+    pki = _generate_ephemeral_pki(tmp_path / "pki", server_dns_names=(fuseki_cname,))
+    caddyfile = tmp_path / "Caddyfile"
+    caddyfile.write_text(
+        f"""{{
+    auto_https off
+    admin off
+}}
+https://:8443 {{
+    tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
+    reverse_proxy https://{fuseki_cname}:8443 {{
+        transport http {{
+            tls_trust_pool file /etc/caddy/certs/ca.crt
+            tls_client_auth /etc/caddy/certs/client.crt /etc/caddy/certs/client.key
+        }}
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+    caddyfile.chmod(0o644)
+
+    run_cmd([runtime, "network", "create", *labels, edge_net], capture=True)
+    run_cmd([runtime, "network", "create", "--internal", *labels, dmz_net], capture=True)
+    try:
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                fuseki_cname,
+                *labels,
+                "--network",
+                dmz_net,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "ENABLE_TLS=true",
+                "-e",
+                "TLS_CERT_PATH=/fuseki/tls/server.crt",
+                "-e",
+                "TLS_KEY_PATH=/fuseki/tls/server.key",
+                "-e",
+                "TLS_CLIENT_AUTH=need",
+                "-e",
+                "TLS_CLIENT_CA_PATH=/fuseki/tls/ca.crt",
+                "-e",
+                "TLS_HEALTHCHECK_CERT_PATH=/fuseki/tls/client.crt",
+                "-e",
+                "TLS_HEALTHCHECK_KEY_PATH=/fuseki/tls/client.key",
+                "-e",
+                "TRUST_PROXY_HEADERS=true",
+                "-v",
+                f"{pki['ca_crt'].parent}:/fuseki/tls:ro",
+                test_image,
+            ],
+            capture=True,
+        )
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                caddy_cname,
+                *labels,
+                "--network",
+                edge_net,
+                "-p",
+                f"127.0.0.1:{proxy_port}:8443",
+                "-v",
+                f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                "-v",
+                f"{pki['ca_crt'].parent}:/etc/caddy/certs:ro",
+                caddy_image,
+            ],
+            capture=True,
+        )
+        run_cmd([runtime, "network", "connect", dmz_net, caddy_cname], capture=True)
+
+        proxy_url = f"https://127.0.0.1:{proxy_port}"
+        _wait_for_https_ping(proxy_url, pki["ca_crt"])
+
+        # 1. Rogue DMZ client WITHOUT a client certificate must be rejected by Jetty mTLS!
+        rogue = run_cmd(
+            [
+                runtime,
+                "exec",
+                fuseki_cname,
+                "curl",
+                "-fsSk",
+                "--max-time",
+                "5",
+                "https://127.0.0.1:8443/$/ping",
+            ],
+            check=False,
+            capture=True,
+        )
+        assert rogue.returncode != 0, "mTLS NeedClientAuth must reject clients without a valid client certificate"
+
+        # 2. Loopback mTLS HEALTHCHECK WITH client cert succeeds!
+        mtls_hc = run_cmd(
+            [
+                runtime,
+                "exec",
+                fuseki_cname,
+                "curl",
+                "-fsSk",
+                "--cert",
+                "/fuseki/tls/client.crt",
+                "--key",
+                "/fuseki/tls/client.key",
+                "https://127.0.0.1:8443/$/ping",
+            ],
+            capture=True,
+        )
+        assert mtls_hc.returncode == 0
+
+        # 3. Full SPARQL/Lucene/GSP/SHACL/RBAC + streaming HTTPS backup through Caddy mTLS!
+        _verify_https_api_rbac_and_backup_surface(
+            proxy_url, pki["ca_crt"], tmp_path / "bk-modec", marker_term="modecmtls"
+        )
+    finally:
+        teardown_ephemeral(runtime, container=caddy_cname)
+        teardown_ephemeral(runtime, container=fuseki_cname)
+        with contextlib.suppress(Exception):
+            run_cmd([runtime, "network", "rm", dmz_net], check=False, capture=True)
+        with contextlib.suppress(Exception):
+            run_cmd([runtime, "network", "rm", edge_net], check=False, capture=True)

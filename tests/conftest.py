@@ -13,9 +13,11 @@ import yaml
 
 from dep_check import (
     check_azurite_version_warning,
+    check_caddy_version_warning,
     check_moto_version_warning,
     check_python_test_dependencies,
     resolve_azurite_image_ref,
+    resolve_caddy_image_ref,
     resolve_moto_image_ref,
 )
 from ephemeral import ephemeral_label_args, sweep_stale_ephemeral_resources, teardown_ephemeral
@@ -167,6 +169,21 @@ def azurite_image(runtime: str) -> str:
     probe = run_cmd([runtime, "run", "--rm", ref, "azurite", "--version"], check=False, capture=True)
     detected = probe.stdout.strip().splitlines()[-1].strip() if probe.returncode == 0 and probe.stdout.strip() else None
     warn_msg = check_azurite_version_warning(detected, pinned_version=pinned_version)
+    if warn_msg:
+        warnings.warn(warn_msg, pytest.PytestWarning, stacklevel=1)
+    return ref
+
+
+@pytest.fixture(scope="session")
+def caddy_image(runtime: str) -> str:
+    """Resolve pinned Caddy reverse-proxy image: check local store first, pull only if absent, warn if outdated."""
+    ref, pinned_version = resolve_caddy_image_ref(ROOT_DIR)
+    if not image_exists(ref, runtime=runtime):
+        run_cmd([runtime, "pull", ref], capture=True)
+
+    probe = run_cmd([runtime, "run", "--rm", ref, "caddy", "version"], check=False, capture=True)
+    detected = probe.stdout.strip().splitlines()[0].strip() if probe.returncode == 0 and probe.stdout.strip() else None
+    warn_msg = check_caddy_version_warning(detected, pinned_version=pinned_version)
     if warn_msg:
         warnings.warn(warn_msg, pytest.PytestWarning, stacklevel=1)
     return ref
