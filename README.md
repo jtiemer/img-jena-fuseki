@@ -1,4 +1,6 @@
-# perfectly good fuseki
+<p align="center">
+  <img src="docs/assets/banner.webp" alt="perfectly good fuseki" width="100%">
+</p>
 
 [![CI/CD Pipeline](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/ci.yml)
 [![Upstream Jena Check](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml/badge.svg)](https://github.com/jtiemer/perfectly-good-fuseki/actions/workflows/jena-update-check.yml)
