@@ -20,7 +20,7 @@ S3_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 VALID_SOURCE_MODES = ("http-stream", "admin-api", "offline-tdb2")
 VALID_COMPRESSIONS = ("zstd", "gzip", "none")
-VALID_ENCRYPTIONS = ("none",)
+VALID_ENCRYPTIONS = ("none", "x25519", "aws-kms")
 VALID_LOCK_MODES = ("NONE", "GOVERNANCE", "COMPLIANCE")
 VALID_TARGET_TYPES = ("filesystem", "s3")
 VALID_S3_ADDRESSING_STYLES = ("auto", "path", "virtual")
@@ -46,7 +46,7 @@ WEEKDAY_MAP: dict[str, int] = {
 
 type SourceMode = Literal["http-stream", "admin-api", "offline-tdb2"]
 type CompressionKind = Literal["zstd", "gzip", "none"]
-type EncryptionKind = Literal["none"]
+type EncryptionKind = Literal["none", "x25519", "aws-kms"]
 type LockMode = Literal["NONE", "GOVERNANCE", "COMPLIANCE"]
 type TargetType = Literal["filesystem", "s3"]
 type S3AddressingStyle = Literal["auto", "path", "virtual"]
@@ -422,12 +422,19 @@ class FusekiSourceConfig:
 
 @dataclass(frozen=True)
 class PipelineConfig:
-    """Streaming compression, encryption, and chunking settings."""
+    """Streaming compression, client-side AEAD encryption, and chunking settings."""
 
     compression: CompressionKind = "zstd"
     compression_level: int = 6
     encryption: EncryptionKind = "none"
     chunk_size: int = 65536
+    x25519_public_key: str | None = None
+    x25519_private_key: SecretRef | None = None
+    kms_key_id: str | None = None
+    kms_region: str = "us-east-1"
+    kms_endpoint_url: str | None = None
+    kms_access_key_id: SecretRef | None = None
+    kms_secret_access_key: SecretRef | None = None
 
     def __post_init__(self) -> None:
         if self.compression not in VALID_COMPRESSIONS:
@@ -440,9 +447,19 @@ class PipelineConfig:
             _expect_int(self.compression_level, "pipeline.compression_level", minimum=1, maximum=9)
         if self.encryption not in VALID_ENCRYPTIONS:
             raise BackupConfigError(
-                f"invalid pipeline.encryption {self.encryption!r} (supported in this version: {VALID_ENCRYPTIONS})"
+                f"invalid pipeline.encryption {self.encryption!r} (expected one of {VALID_ENCRYPTIONS})"
             )
         _expect_int(self.chunk_size, "pipeline.chunk_size", minimum=4096)
+        if self.kms_endpoint_url is not None and not (
+            self.kms_endpoint_url.startswith("http://") or self.kms_endpoint_url.startswith("https://")
+        ):
+            raise BackupConfigError(
+                f"invalid pipeline.kms_endpoint_url {self.kms_endpoint_url!r}: must start with http:// or https://"
+            )
+        if (self.kms_access_key_id is None) != (self.kms_secret_access_key is None):
+            raise BackupConfigError(
+                "pipeline.kms_access_key_id and pipeline.kms_secret_access_key must be set together"
+            )
 
 
 @dataclass(frozen=True)
@@ -587,10 +604,14 @@ def _as_compression(raw: str) -> CompressionKind:
 
 
 def _as_encryption(raw: str) -> EncryptionKind:
-    lowered = raw.lower()
+    lowered = raw.strip().lower()
     if lowered == "none":
         return "none"
-    raise BackupConfigError(f"invalid pipeline.encryption {raw!r} (supported in this version: {VALID_ENCRYPTIONS})")
+    if lowered == "x25519":
+        return "x25519"
+    if lowered == "aws-kms":
+        return "aws-kms"
+    raise BackupConfigError(f"invalid pipeline.encryption {raw!r} (expected one of {VALID_ENCRYPTIONS})")
 
 
 def _as_lock_mode(raw: str, *, context: str = "lock_mode") -> LockMode:
@@ -745,15 +766,53 @@ def _parse_source(raw: Mapping[str, Any]) -> FusekiSourceConfig:
 
 
 def _parse_pipeline(raw: Mapping[str, Any]) -> PipelineConfig:
-    allowed = {"compression", "compression_level", "encryption", "chunk_size"}
+    allowed = {
+        "compression",
+        "compression_level",
+        "encryption",
+        "chunk_size",
+        "x25519_public_key",
+        "x25519_private_key",
+        "kms_key_id",
+        "kms_region",
+        "kms_endpoint_url",
+        "kms_access_key_id",
+        "kms_secret_access_key",
+    }
     _reject_unknown_keys(raw, allowed, "pipeline")
     compression = _as_compression(str(raw.get("compression", "zstd")))
     default_level = 6 if compression != "none" else 0
+    priv_ref = (
+        SecretRef.parse(str(raw["x25519_private_key"]), allow_direct=False, field_name="pipeline.x25519_private_key")
+        if raw.get("x25519_private_key") is not None
+        else None
+    )
+    kms_ak = (
+        SecretRef.parse(str(raw["kms_access_key_id"]), allow_direct=False, field_name="pipeline.kms_access_key_id")
+        if raw.get("kms_access_key_id") is not None
+        else None
+    )
+    kms_sk = (
+        SecretRef.parse(
+            str(raw["kms_secret_access_key"]), allow_direct=False, field_name="pipeline.kms_secret_access_key"
+        )
+        if raw.get("kms_secret_access_key") is not None
+        else None
+    )
     return PipelineConfig(
         compression=compression,
         compression_level=_expect_int(raw.get("compression_level", default_level), "pipeline.compression_level"),
         encryption=_as_encryption(str(raw.get("encryption", "none"))),
         chunk_size=_expect_int(raw.get("chunk_size", 65536), "pipeline.chunk_size", minimum=4096),
+        x25519_public_key=str(raw["x25519_public_key"]).strip() if raw.get("x25519_public_key") is not None else None,
+        x25519_private_key=priv_ref,
+        kms_key_id=str(raw["kms_key_id"]).strip() if raw.get("kms_key_id") is not None else None,
+        kms_region=str(raw.get("kms_region", "us-east-1")).strip(),
+        kms_endpoint_url=(
+            str(raw["kms_endpoint_url"]).strip().rstrip("/") if raw.get("kms_endpoint_url") is not None else None
+        ),
+        kms_access_key_id=kms_ak,
+        kms_secret_access_key=kms_sk,
     )
 
 
@@ -926,6 +985,44 @@ def load_backup_config(
         if eff_env.get("PGFUSEKI_BACKUP_CHUNK_SIZE")
         else pipeline.chunk_size
     )
+    pipe_x25519_pub = (
+        eff_env["PGFUSEKI_BACKUP_X25519_PUBLIC_KEY"].strip()
+        if eff_env.get("PGFUSEKI_BACKUP_X25519_PUBLIC_KEY")
+        else pipeline.x25519_public_key
+    )
+    pipe_x25519_priv = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_X25519_PRIVATE_KEY",
+        "PGFUSEKI_BACKUP_X25519_PRIVATE_KEY_FILE",
+        pipeline.x25519_private_key,
+    )
+    pipe_kms_key_id = (
+        eff_env["PGFUSEKI_BACKUP_KMS_KEY_ID"].strip()
+        if eff_env.get("PGFUSEKI_BACKUP_KMS_KEY_ID")
+        else pipeline.kms_key_id
+    )
+    pipe_kms_region = (
+        eff_env["PGFUSEKI_BACKUP_KMS_REGION"].strip()
+        if eff_env.get("PGFUSEKI_BACKUP_KMS_REGION")
+        else pipeline.kms_region
+    )
+    pipe_kms_endpoint = (
+        eff_env["PGFUSEKI_BACKUP_KMS_ENDPOINT_URL"].strip().rstrip("/")
+        if eff_env.get("PGFUSEKI_BACKUP_KMS_ENDPOINT_URL")
+        else pipeline.kms_endpoint_url
+    )
+    pipe_kms_ak = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_KMS_ACCESS_KEY_ID",
+        "PGFUSEKI_BACKUP_KMS_ACCESS_KEY_ID_FILE",
+        pipeline.kms_access_key_id,
+    )
+    pipe_kms_sk = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_KMS_SECRET_ACCESS_KEY",
+        "PGFUSEKI_BACKUP_KMS_SECRET_ACCESS_KEY_FILE",
+        pipeline.kms_secret_access_key,
+    )
 
     fs_base = target if isinstance(target, FilesystemTargetConfig) else FilesystemTargetConfig(prefix=target.prefix)
     s3_base = target if isinstance(target, S3TargetConfig) else None
@@ -1051,6 +1148,18 @@ def load_backup_config(
         pipe_level = int(overrides["compression_level"])
     if overrides.get("encryption"):
         pipe_enc = str(overrides["encryption"]).lower()
+    if overrides.get("x25519_public_key") is not None:
+        pipe_x25519_pub = str(overrides["x25519_public_key"]).strip()
+    if overrides.get("x25519_private_key_ref") is not None:
+        pipe_x25519_priv = SecretRef.parse(
+            str(overrides["x25519_private_key_ref"]), allow_direct=False, field_name="--x25519-private-key-ref"
+        )
+    if overrides.get("kms_key_id") is not None:
+        pipe_kms_key_id = str(overrides["kms_key_id"]).strip()
+    if overrides.get("kms_region") is not None:
+        pipe_kms_region = str(overrides["kms_region"]).strip()
+    if overrides.get("kms_endpoint_url") is not None:
+        pipe_kms_endpoint = str(overrides["kms_endpoint_url"]).strip().rstrip("/")
     if overrides.get("chunk_size") is not None:
         pipe_chunk = int(overrides["chunk_size"])
 
@@ -1116,6 +1225,13 @@ def load_backup_config(
         compression_level=pipe_level,
         encryption=_as_encryption(pipe_enc),
         chunk_size=pipe_chunk,
+        x25519_public_key=pipe_x25519_pub,
+        x25519_private_key=pipe_x25519_priv,
+        kms_key_id=pipe_kms_key_id,
+        kms_region=pipe_kms_region,
+        kms_endpoint_url=pipe_kms_endpoint,
+        kms_access_key_id=pipe_kms_ak,
+        kms_secret_access_key=pipe_kms_sk,
     )
     final_retention = RetentionConfig(
         timezone=ret_tz,

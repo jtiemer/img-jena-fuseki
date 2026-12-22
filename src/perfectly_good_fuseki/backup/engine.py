@@ -296,6 +296,7 @@ def run_backup(
             tier.name,
             cfg.pipeline.compression,
             prefix=eff_target.prefix,
+            encryption=cfg.pipeline.encryption,
         )
         manifest_key = manifest_key_for_payload(payload_key)
 
@@ -369,8 +370,13 @@ def run_backup(
             raise BackupConfigError(f"unsupported source mode: {cfg.source.mode!r}")
 
         encoder = StreamingBackupEncoder(cfg.pipeline)
+        payload_content_type = (
+            "application/octet-stream"
+            if cfg.pipeline.encryption != "none"
+            else COMPRESSION_CONTENT_TYPES[cfg.pipeline.compression]
+        )
         payload_meta = PutObjectMetadata(
-            content_type=COMPRESSION_CONTENT_TYPES[cfg.pipeline.compression],
+            content_type=payload_content_type,
             tier=tier.name,
             dataset=ds,
             retain_until=retain_until,
@@ -400,6 +406,7 @@ def run_backup(
             lock_mode=tier.lock_mode,
             storage_class=tier.storage_class,
             payload_key=payload_key,
+            encryption_metadata=encoder.encryption_metadata,
         )
         manifest_meta = PutObjectMetadata(
             content_type="application/json",
@@ -462,6 +469,7 @@ def verify_backup(
         eff_target.get_stream(entry.payload_key, chunk_size=cfg.pipeline.chunk_size),
         entry.manifest,
         sink=None,
+        pipeline=cfg.pipeline,
     )
     emit_log(
         cfg.log_format,
@@ -593,6 +601,7 @@ def run_restore(
                 eff_target.get_stream(entry.payload_key, chunk_size=cfg.pipeline.chunk_size),
                 entry.manifest,
                 sink=sink,
+                pipeline=cfg.pipeline,
             )
 
         if mode == "live":

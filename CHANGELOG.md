@@ -29,6 +29,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Opt-in non-WORM GFS retention pruning (`pgfuseki data prune`, enforcing `min_keep_per_dataset >= 1` safety floor and
   `--dry-run`) and generated AWS S3 `PutBucketLifecycleConfiguration` JSON (`pgfuseki data lifecycle-policy`) driven
   from the unified `retention.tiers` schema (#33).
+- Pluggable in-flight client-side streaming AEAD encryption (`--encryption x25519` hybrid public-key and
+  `--encryption aws-kms` encrypt-only envelope encryption, optional `cryptography>=44.0` extra `[crypto]`), manifest
+  `encryption_metadata` backward-compatible with `schema_version: 1`, and Moto S3+KMS zero-plaintext DR drill (#143).
 
 ## [0.2.0] - 2026-12-21
 
