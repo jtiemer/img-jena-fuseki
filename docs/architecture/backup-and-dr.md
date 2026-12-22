@@ -123,7 +123,10 @@ Every backup writes a companion JSON manifest (`<backup-key>.manifest.json`):
   "payload_bytes": 12345,
   "quad_count": 1000,
   "fuseki_version": "6.4.0",
-  "retain_until": "2026-12-29T01:00:00Z"
+  "retain_until": "2026-12-29T01:00:00Z",
+  "source_host": "fuseki-eu-01",
+  "started_at": "2026-12-22T01:01:00Z",
+  "completed_at": "2026-12-22T01:01:12Z"
 }
 ```
 Designing the manifest and transform stages up front guarantees Phase 2 client-side AEAD encryption drops in with zero

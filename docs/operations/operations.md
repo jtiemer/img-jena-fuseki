@@ -67,6 +67,12 @@ Unified GFS retention schedules (`retention.tiers`: `yearly` / `monthly` / `week
 `retain_days`, `keep_count`, `lock_mode`, `storage_class`) resolve automatically in `retention.timezone` or can be
 overridden with `--tier <name>` / `PGFUSEKI_BACKUP_TIER`.
 
+Each dataset backup captures its own per-dataset start timestamp right before opening the MVCC read transaction,
+conservatively backdates the filename and manifest `created_at` by **1 minute** (so the RPO label never overstates
+snapshot coverage), records exact `started_at`/`completed_at` in the manifest, and embeds `source_host` (default:
+sanitized local hostname, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` / `--source-host`):
+`<prefix>/<dataset>/<YYYY>/<MM>/<DD>/<dataset>_<source_host>_<YYYYMMDDTHHMMSSZ>_<tier>.nq.zst[.enc]`.
+
 ### AWS S3 Target with Object Lock WORM (`--target-type s3`)
 
 Install the optional S3 dependency (`pip install 'perfectly-good-fuseki[s3]'`, already included in `uv sync --group dev`)

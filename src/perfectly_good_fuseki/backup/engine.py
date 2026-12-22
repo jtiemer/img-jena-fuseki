@@ -2,12 +2,13 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from perfectly_good_fuseki.backup.config import (
     LogFormat,
     SecretRef,
     resolve_tier,
+    sanitize_source_host,
     validate_dataset_name,
 )
 from perfectly_good_fuseki.backup.manifest import (
@@ -57,6 +59,7 @@ from perfectly_good_fuseki.container import (
 from perfectly_good_fuseki.http_client import wait_for_healthy
 
 type RestoreMode = Literal["cold", "live"]
+RPO_BACKDATE_DELTA = timedelta(minutes=1)
 
 _COLD_RESTORE_SCRIPT = r"""set -eu
 umask 077
@@ -275,9 +278,9 @@ def run_backup(
 ) -> list[BackupResult]:
     """Execute a streaming backup for one or more datasets and write verified JSON manifests."""
     eff_target = target if target is not None else create_target(cfg.target)
-    now_utc = (now or datetime.now(UTC)).astimezone(UTC)
     eff_tier = explicit_tier if explicit_tier is not None else (os.environ.get("PGFUSEKI_BACKUP_TIER") or None)
-    tier, retain_until = resolve_tier(cfg.retention, now_utc, explicit_tier=eff_tier)
+    raw_host = cfg.source.source_host or socket.gethostname() or "unknown"
+    eff_host = sanitize_source_host(raw_host)
 
     if datasets:
         target_datasets = [validate_dataset_name(d) for d in datasets]
@@ -290,13 +293,19 @@ def run_backup(
     results: list[BackupResult] = []
 
     for ds in target_datasets:
+        # Capture per-dataset start time right before opening the MVCC read transaction and
+        # conservatively backdate created_at by 1 minute so the RPO timestamp never overstates coverage.
+        ds_started_at = (now or datetime.now(UTC)).astimezone(UTC)
+        rpo_created_at = ds_started_at - RPO_BACKDATE_DELTA
+        tier, retain_until = resolve_tier(cfg.retention, rpo_created_at, explicit_tier=eff_tier)
         payload_key = build_payload_key(
             ds,
-            now_utc,
+            rpo_created_at,
             tier.name,
             cfg.pipeline.compression,
             prefix=eff_target.prefix,
             encryption=cfg.pipeline.encryption,
+            source_host=eff_host,
         )
         manifest_key = manifest_key_for_payload(payload_key)
 
@@ -318,7 +327,7 @@ def run_backup(
             manifest = BackupManifest(
                 schema_version=MANIFEST_SCHEMA_VERSION,
                 dataset=ds,
-                created_at=format_utc_iso(now_utc),
+                created_at=format_utc_iso(rpo_created_at),
                 tier=tier.name,
                 source_mode=cfg.source.mode,
                 format="n-quads",
@@ -335,6 +344,9 @@ def run_backup(
                 lock_mode=tier.lock_mode,
                 storage_class=tier.storage_class,
                 payload_key=payload_key,
+                source_host=eff_host,
+                started_at=format_utc_iso(ds_started_at),
+                completed_at=format_utc_iso(ds_started_at),
             )
             results.append(
                 BackupResult(
@@ -385,11 +397,11 @@ def run_backup(
         )
         eff_target.put_stream(payload_key, encoder.encode(source_chunks), payload_meta)
         stats = encoder.stats
-
+        ds_completed_at = (now or datetime.now(UTC)).astimezone(UTC)
         manifest = BackupManifest(
             schema_version=MANIFEST_SCHEMA_VERSION,
             dataset=ds,
-            created_at=format_utc_iso(now_utc),
+            created_at=format_utc_iso(rpo_created_at),
             tier=tier.name,
             source_mode=cfg.source.mode,
             format="n-quads",
@@ -407,6 +419,9 @@ def run_backup(
             storage_class=tier.storage_class,
             payload_key=payload_key,
             encryption_metadata=encoder.encryption_metadata,
+            source_host=eff_host,
+            started_at=format_utc_iso(ds_started_at),
+            completed_at=format_utc_iso(ds_completed_at),
         )
         manifest_meta = PutObjectMetadata(
             content_type="application/json",

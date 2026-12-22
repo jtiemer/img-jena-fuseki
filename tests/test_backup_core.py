@@ -594,3 +594,28 @@ def test_list_backups_empty_target_and_missing_verify_fail_closed(tmp_path: Path
     assert list_backups(cfg) == []
     with pytest.raises(TargetError, match="no backup manifests found"):
         verify_backup(cfg, dataset="default")
+
+
+def test_source_host_provenance_and_conservative_rpo_backdate(tmp_path: Path) -> None:
+    cfg = load_backup_config(
+        env={"PGFUSEKI_BACKUP_SOURCE_HOST": "fuseki-eu-01.prod"},
+        cli_overrides={"source_host": "node-a/01", "target_dir": str(tmp_path)},
+    )
+    assert cfg.source.source_host == "node-a-01"
+
+    fixed_start = datetime(2026, 12, 22, 2, 0, 0, tzinfo=UTC)
+    results = run_backup(cfg, datasets=["default"], now=fixed_start, dry_run=True)
+    assert len(results) == 1
+    res = results[0]
+    # Filename & created_at are conservatively backdated by 1 minute (01:59:00Z) and include source_host.
+    assert res.manifest.source_host == "node-a-01"
+    assert res.manifest.started_at == "2026-12-22T02:00:00Z"
+    assert res.manifest.completed_at == "2026-12-22T02:00:00Z"
+    assert res.manifest.created_at == "2026-12-22T01:59:00Z"
+    assert res.payload_key.endswith("default/2026/12/22/default_node-a-01_20261222T015900Z_daily.nq.zst")
+
+    # Manifest JSON round-trip preserves provenance fields.
+    reloaded = BackupManifest.from_json_bytes(res.manifest.to_json_bytes())
+    assert reloaded.source_host == "node-a-01"
+    assert reloaded.started_at == "2026-12-22T02:00:00Z"
+    assert reloaded.completed_at == "2026-12-22T02:00:00Z"

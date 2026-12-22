@@ -157,6 +157,14 @@ def validate_prefix(prefix: str) -> str:
     return "/".join(parts)
 
 
+def sanitize_source_host(raw: str) -> str:
+    """Sanitize a host/instance identifier for safe inclusion in backup filenames and manifests."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip(".-")
+    if not cleaned or cleaned in {".", ".."}:
+        raise BackupConfigError(f"invalid source.host {raw!r}: must contain alphanumeric characters")
+    return cleaned[:63]
+
+
 def _reject_unknown_keys(mapping: Mapping[str, Any], allowed: set[str], section: str) -> None:
     unknown = sorted(set(mapping) - allowed)
     if unknown:
@@ -402,6 +410,7 @@ class FusekiSourceConfig:
     backup_dir_in_container: str = "/fuseki/data/backups"
     image: str | None = None
     config_dir: Path | None = None
+    source_host: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in VALID_SOURCE_MODES:
@@ -418,6 +427,8 @@ class FusekiSourceConfig:
         _expect_float(self.timeout_seconds, "source.timeout_seconds", minimum=1.0)
         if self.data_volume and self.data_dir:
             raise BackupConfigError("source.data_volume and source.data_dir are mutually exclusive")
+        if self.source_host is not None:
+            sanitize_source_host(self.source_host)
 
 
 @dataclass(frozen=True)
@@ -713,6 +724,7 @@ def _parse_source(raw: Mapping[str, Any]) -> FusekiSourceConfig:
         "url",
         "datasets",
         "all_datasets",
+        "host",
         "username",
         "password",
         "admin_username",
@@ -752,6 +764,7 @@ def _parse_source(raw: Mapping[str, Any]) -> FusekiSourceConfig:
         all_datasets=_expect_bool(raw.get("all_datasets", False), "source.all_datasets"),
         username=str(raw.get("username", "backup_user")),
         password=password_ref,
+        source_host=sanitize_source_host(str(raw["host"])) if raw.get("host") is not None else None,
         admin_username=str(raw.get("admin_username", "admin")),
         admin_password=admin_password_ref,
         timeout_seconds=_expect_float(raw.get("timeout_seconds", 300.0), "source.timeout_seconds", minimum=1.0),
@@ -964,6 +977,11 @@ def load_backup_config(
     src_ca_bundle = (
         Path(eff_env["PGFUSEKI_BACKUP_CA_BUNDLE"]) if eff_env.get("PGFUSEKI_BACKUP_CA_BUNDLE") else source.ca_bundle
     )
+    src_host = (
+        sanitize_source_host(eff_env["PGFUSEKI_BACKUP_SOURCE_HOST"])
+        if eff_env.get("PGFUSEKI_BACKUP_SOURCE_HOST")
+        else source.source_host
+    )
     src_volume = eff_env.get("PGFUSEKI_BACKUP_DATA_VOLUME") or source.data_volume
     src_data_dir = (
         Path(eff_env["PGFUSEKI_BACKUP_DATA_DIR"]) if eff_env.get("PGFUSEKI_BACKUP_DATA_DIR") else source.data_dir
@@ -1139,6 +1157,8 @@ def load_backup_config(
         src_volume = None
     if overrides.get("image") is not None:
         src_image = str(overrides["image"])
+    if overrides.get("source_host") is not None:
+        src_host = sanitize_source_host(str(overrides["source_host"]))
     if overrides.get("config_dir") is not None:
         src_config_dir = Path(str(overrides["config_dir"]))
 
@@ -1213,6 +1233,7 @@ def load_backup_config(
         admin_password=src_admin_password,
         timeout_seconds=src_timeout,
         verify_tls=src_verify_tls,
+        source_host=src_host,
         ca_bundle=src_ca_bundle,
         data_volume=src_volume,
         data_dir=src_data_dir,
