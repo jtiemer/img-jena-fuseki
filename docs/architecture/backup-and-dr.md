@@ -1,0 +1,178 @@
+# ADR: Backup, Restore, and Disaster Recovery Architecture
+
+- **Status**: Accepted (Spike `#139`, Epic `#9`)
+- **Date**: 2026-12-22
+- **Target Runtime**: `pgfuseki` (`v0.2.0+`, Apache Jena Fuseki `6.4.0`, TDB2 + embedded Lucene, Python `>=3.14`)
+
+---
+
+## Context
+
+`pgfuseki` runs as a hardened, minimal (~171 MB), `--read-only`, non-root (`10001:10001`) container image serving
+Apache Jena Fuseki backed by TDB2 and an embedded Apache Lucene (`jena-text`) fulltext index.
+
+Enterprise disaster recovery requires:
+1. **Transactional consistency without write downtime** (no ad-hoc write-freeze hacks).
+2. **Ransomware / crypto-trojan immunity** (compromise of Fuseki or the backup runner must not allow deleting or
+   overwriting historical backups).
+3. **Zero data leakage & least privilege** (no cloud SDKs or cloud credentials inside the Fuseki runtime container;
+   no plaintext staging spills onto RAM `tmpfs` or shared disks).
+4. **Dataset-scoped backups and deterministic restores** (including guaranteed Lucene index consistency).
+5. **High configurability** (declarative schema + env/CLI overrides for both local dev and cloud CronJob/sidecar
+   templates) and **100% open-source local/CI cloud emulation** (zero accounts or vendor tokens required).
+
+---
+
+## Empirical Spike Findings (`pgfuseki:0.2.0` + `motoserver/moto`)
+
+All assumptions were verified empirically against `localhost/pgfuseki:0.2.0-test` (Fuseki `6.4.0`) and
+`docker.io/motoserver/moto:latest`:
+
+### 1. Live MVCC Quad Streaming (`GET /{dataset}/get`)
+- `GET /default` returns `400 No endpoint for request` because `config/config.ttl` mounts explicit named endpoints
+  (`/get`, `/data`, `/query`, `/update`, `/shacl`).
+- **`GET /{dataset}/get` with `Accept: application/n-quads`** returns `200 OK` (`Content-Type: application/n-quads`)
+  for **`ro_user`** (our existing least-privilege read-only role — zero `shiro.ini` changes, no `admin` or write
+  credentials needed on the backup runner).
+- Streams **both the default graph and all named graphs** inside a single TDB2 MVCC `TxnType.READ` transaction.
+  Concurrent SPARQL writes continue without blocking and never contaminate the in-flight snapshot.
+- `GET /$/datasets` (`admin` role) enumerates active datasets (`{"datasets": [{"ds.name": "/default", ...}]}`) for
+  optional `--all-datasets` orchestration.
+
+### 2. Live Restore Caveat (`PUT /{dataset}/data`) — **Critical Lucene Finding**
+- `PUT /default/data` (`Content-Type: application/n-quads`) succeeds (`200 OK`) for `rw_user` and `admin` (`403` for
+  `ro_user`) and atomically replaces the TDB2 quads.
+- **However, Jena `TextDataset` (`jena-text`) does NOT purge Lucene documents on bulk `PUT` clear:**
+  - Deleted/drifted triples remained searchable via `text:query` even after removal from TDB2.
+  - Re-imported triples produced **duplicate Lucene hits** (3× duplicates after repeated `PUT`s).
+- **Decision**:
+  - **`--mode cold`** (offline `tdb2.tdbloader` into a clean staging directory + `jena.textindexer` full rebuild +
+    atomic swap) is the **default and only mode guaranteed to produce a 100% consistent TDB2 + Lucene state**.
+  - **`--mode live`** (`PUT /{dataset}/data`) is supported only as an explicit convenience for small/medium datasets
+    without Lucene (or with an explicit `--allow-stale-lucene` opt-in warning operators to run `jena.textindexer`
+    afterward).
+
+### 3. Native `POST /$/backup/{dataset}` & `tmpfs` OOM Hazard
+- `POST /$/backup/default` (`admin` role) executes asynchronously, tracks completion via `GET /$/tasks/{taskId}`, and
+  writes `-rw------- fuseki:fuseki default_<timestamp>.nq.gz` to `$FUSEKI_BASE/backups/`.
+- Because `FUSEKI_BASE` defaults to `/fuseki/run` (ephemeral RAM `tmpfs`), large datasets would OOM-kill Fuseki unless
+  redirected.
+- **Decision**: Add `FUSEKI_BACKUPS` (default `/fuseki/data/backups`, overridable to a dedicated volume such as
+  `/fuseki/backups`) in `entrypoint.sh` and symlink `$FUSEKI_BASE/backups -> $FUSEKI_BACKUPS`. This makes native
+  `admin-api` backups safe on `--read-only` rootfs for operators using block PVCs/NFS, while `http-stream` remains the
+  recommended default for cloud blob storage.
+
+### 4. Incremental Backups on TDB2
+- TDB2 does **not** provide a portable incremental WAL/changelog format; its B+Tree/NodeTable files are rewritten on
+  `tdb2.tdbcompact`, and all official export tools (`GET /{dataset}/get`, `POST /$/backup/{dataset}`, `tdb2.tdbbackup`)
+  emit full point-in-time N-Quads.
+- **Decision**: Use full per-dataset `.nq.zst` snapshots compressed in-flight with Python 3.14 stdlib
+  `compression.zstd`. RDF N-Quads compresses 10×–25× due to IRI repetition, every backup is self-contained (zero
+  fragile restore chains), and WORM retention + cloud lifecycle expiry work directly per object. Content-defined chunk
+  deduplication (e.g., sorted N-Quads into `restic`) can be evaluated later only if graphs exceed tens of GBs.
+
+### 5. AWS S3 WORM Emulation with `motoserver/moto`
+- LocalStack's current free tier requires a vendor account and auth token in CI.
+- **`motoserver/moto` (Apache-2.0)** requires **zero accounts or tokens**, supports S3 buckets with
+  `x-amz-bucket-object-lock-enabled: true`, Versioning, `COMPLIANCE` mode `RetainUntilDate`, object tags
+  (`tier=daily&dataset=default`), and **genuinely rejects `DELETE` on locked object versions with `403 AccessDenied`**.
+- Python 3.14 stdlib `compression.zstd` round-tripped compressed N-Quads through Moto S3 with exact SHA-256 fidelity.
+
+---
+
+## Architecture Decisions
+
+### 1. External Backup Runner (Keep `pgfuseki` Lean & Credential-Free)
+- Cloud SDKs (`boto3`, future Azure SDK), backup orchestration, and cloud credentials **never** live inside the
+  `pgfuseki` container image.
+- The backup/restore engine ships as a modular Python runner usable both locally (`pgf data backup|restore`) and in
+  standalone production CronJob/sidecar templates (`#91`), receiving minimal credentials injected at startup from the
+  orchestrator's secret store / IAM Workload Identity.
+- Writing to a locally mounted volume uses the exact same `http-stream` pipeline with `target: filesystem` — no
+  custom Java Fuseki plugins to maintain across Apache Jena upgrades.
+- **Anti-pattern explicitly rejected**: FUSE-mounting S3/Azure Blob (`s3fs`, `blobfuse2`) directly into the Fuseki
+  container breaks ransomware isolation (exposes cloud credentials/delete permissions inside the DB pod, cannot set
+  Object Lock `RetainUntilDate` or tier tags, stages temp files locally, and violates non-privileged container
+  hardening).
+
+### 2. Streaming Pipeline & Manifest Format (Encryption-Ready from Day 1)
+```text
+Source (http-stream | admin-api | offline-tdb2)
+  -> Transform: Compress (zstd via stdlib compression.zstd, level 1-19 | gzip | none)
+  -> Transform: Encrypt (Phase 1: none; Phase 2 plug-in: age/X25519 or AWS KMS encrypt-only)
+  -> Integrity: Dual SHA-256 (plaintext N-Quads + stored payload) + quad count
+  -> Target(s): Pluggable BackupTarget adapter (filesystem | s3 | future azure-blob)
+```
+
+Every backup writes a companion JSON manifest (`<backup-key>.manifest.json`):
+```json
+{
+  "schema_version": 1,
+  "dataset": "default",
+  "created_at": "2026-12-22T01:00:00Z",
+  "tier": "daily",
+  "source_mode": "http-stream",
+  "format": "n-quads",
+  "compression": "zstd",
+  "compression_level": 6,
+  "encryption": "none",
+  "plaintext_sha256": "...",
+  "payload_sha256": "...",
+  "plaintext_bytes": 123456,
+  "payload_bytes": 12345,
+  "quad_count": 1000,
+  "fuseki_version": "6.4.0",
+  "retain_until": "2026-12-29T01:00:00Z"
+}
+```
+Designing the manifest and transform stages up front guarantees Phase 2 client-side AEAD encryption drops in with zero
+breaking changes.
+
+### 3. Ransomware-Safe Tiered Retention (GFS)
+- **Split responsibility (never grant `DeleteObject` to the backup runner on cloud WORM buckets)**:
+  - The backup runner holds **append-only / write-only** permissions (`s3:PutObject`, `s3:PutObjectTagging`,
+    `s3:PutObjectRetention`).
+  - On upload, the runner computes the GFS tier (`daily` / `weekly` / `monthly` / `yearly`) from config and stamps
+    both the S3 Object Lock `RetainUntilDate` (`COMPLIANCE` or `GOVERNANCE`) and object tags (`tier=<tier>`).
+  - **S3 Lifecycle Rules** automatically expire unlocked versions after retention elapses.
+  - Client-side `prune` exists strictly as an explicit opt-in command for non-WORM targets (e.g., local filesystem).
+- Until Phase 2 client-side encryption lands, production S3 buckets should enforce **TLS in transit**, **SSE-S3 /
+  SSE-KMS**, and restrict `s3:GetObject` strictly to the break-glass restore IAM role.
+
+### 4. Dataset-Scoped Restore Modes
+- **`--mode cold` (default & recommended)**:
+  1. Download payload + manifest from target (`s3` or `filesystem`).
+  2. Verify `payload_sha256`, decrypt (when enabled), decompress (`zstd`/`gzip`), verify `plaintext_sha256`.
+  3. Load into a clean staging directory on the target volume via offline `tdb2.tdbloader` (stopped container or fresh
+     volume).
+  4. Rebuild Lucene deterministically via `jena.textindexer --desc=...`.
+  5. Atomically swap staging directory into `/fuseki/data/<dataset>` + `/fuseki/data/<dataset>-lucene`.
+- **`--mode live` (opt-in convenience)**:
+  - Streams N-Quads via `PUT /{dataset}/data` (`Content-Type: application/n-quads`). Requires `--allow-stale-lucene`
+    when targeting a Lucene-indexed dataset, with clear guidance to run `jena.textindexer` afterward.
+
+### 5. Declarative Configuration Surface (Fail-Closed)
+Precedence: **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file**.
+- Validated strictly into typed dataclasses (unknown keys or invalid retention/encryption/target values fail closed).
+- Secrets referenced via `env://`, `file://`, or cloud secret managers — never passed as raw CLI arguments or logged.
+- Emits structured single-line JSON logs matching `ConsoleJson`.
+
+---
+
+## Sequenced Implementation Roadmap (Epic `#9`)
+
+1. **`#140` — Runtime `FUSEKI_BACKUPS` symlink**: Wire `FUSEKI_BACKUPS` (default `/fuseki/data/backups`) ->
+   `$FUSEKI_BASE/backups` in `entrypoint.sh` with `--read-only` integration coverage.
+2. **`#141` — Core Python backup/restore engine + filesystem target** *(supersedes `#31` and `#32`)*: Declarative
+   config schema, streaming `GET /{dataset}/get` + `zstd`, JSON manifest + SHA-256 verification, `filesystem` target,
+   `--mode cold` (`tdb2.tdbloader` + `jena.textindexer` atomic swap) and `--mode live`, plus offline `tdb2.tdbbackup`
+   fallback.
+3. **`#142` — AWS S3 target + Moto end-to-end DR drill**: S3 multipart streaming, GFS tiering + Object Lock
+   `RetainUntilDate`, SSE headers, write-only IAM posture, and automated CI DR drills against `motoserver/moto` proving
+   WORM blocks `DeleteObject` and full backup -> restore -> SPARQL + Lucene verification succeeds.
+4. **`#33` — Tiered pruning & S3 Lifecycle policies**: Explicit opt-in GFS pruning for non-WORM `filesystem` targets +
+   generated/documented S3 Lifecycle policies for WORM buckets.
+5. **`#143` — Client-side streaming AEAD encryption (Follow-on)**: Pluggable `age` (X25519 public-key) / AWS KMS
+   encrypt-only envelope encryption in the existing transform pipeline.
+6. **`#34` — Azure Blob / ADLS Gen2 target + Azurite drill (Follow-on)**: Pluggable Azure target adapter matching the
+   S3 contract, tested live against Microsoft `Azurite`.

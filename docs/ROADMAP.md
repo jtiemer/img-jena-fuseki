@@ -34,8 +34,11 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Enterprise SSO (Azure AD / Entra ID via Shiro OIDC/SAML) | Planned | `#29` |
 | **Observability** | Single-line `ConsoleJson` logging (including JSON-encoded Java exceptions) | Done | — |
 | | Prometheus metrics / external observability integration | Planned | — |
-| **Data Operations** | Transaction-safe backup & atomic restore (`tdb2.tdbbackup` / Admin API + Lucene rebuild) | Next | `#31`, `#32` |
-| | Automated backup retention pruning & offsite cloud upload (Azure Blob / ADLS) | Planned | `#33`, `#34` |
+| **Data Operations** | Backup, restore, & ransomware-safe DR architecture ADR (`docs/architecture/backup-and-dr.md`) | Done | `#139` |
+| | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & core streaming `zstd` backup/restore engine | Next | `#140`, `#141` |
+| | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Next | `#142` |
+| | Non-WORM retention pruning, S3 Lifecycle templates, & client-side AEAD encryption | Planned | `#33`, `#143` |
+| | Azure Blob / ADLS Gen2 target adapter + Azurite CI DR drill | Planned | `#34` |
 | **DevEx & Testing** | Repo-local Python dev CLI (`uv run pgfuseki`) replacing dev Bash scripts | Done | — |
 | | Pure `pytest` offline smoke + container integration suites + capability coverage | Done | — |
 | | Checksum-verified Trivy CVE/config scans, Gitleaks history scan, SHA-pinned CI | Done | — |
@@ -54,9 +57,11 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 ### Next (Active Focus)
 
-1. **Transaction-Safe Backup & Restore (`#31`, `#32`)**
-   - Build a clean, from-scratch transactional backup/restore flow using Fuseki's Admin API (`POST /$/backup/default`)
-     or offline `tdb2.tdbbackup` against named volumes, with atomic clean-directory swap and Lucene index rebuild.
+1. **Transaction-Safe Backup, Restore & Ransomware-Safe DR (`#140`, `#141`, `#142`)**
+   - Wire `FUSEKI_BACKUPS` symlink in `entrypoint.sh` (`#140`).
+   - Build the external Python streaming backup & atomic cold/live restore engine with `zstd`, verified JSON manifests,
+     and `filesystem` target (`#141`), followed by the AWS S3 target with Object Lock WORM, GFS tiers, and automated
+     `motoserver/moto` end-to-end DR drills (`#142`).
 2. **Production Deployment Templates & Automated Rollouts (`#91`)**
    - Build on the parameterized multi-arch registry publish pipeline (`#126`) by shipping adaptable deployment
      templates (Compose / Podman Quadlet / Kubernetes StatefulSet) with scheduled update checks and configurable
@@ -68,7 +73,8 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 ### Planned
 
 - **Enterprise Identity (`#29`)**: Azure AD / Entra ID OIDC or SAML integration in Shiro.
-- **Backup Lifecycle & Offsite Storage (`#33`, `#34`)**: Retention pruning and stream-compressed cloud uploads.
+- **Backup Lifecycle, Encryption, & Azure Storage (`#33`, `#143`, `#34`)**: Non-WORM retention pruning + S3 Lifecycle
+  templates, in-flight client-side AEAD encryption (`age` / KMS), and Azure Blob / ADLS Gen2 target adapter.
 - **Dataset & Lucene Scaffolding**: Guided generation of custom `config.ttl` Lucene analyzers, predicates, and
   multi-dataset definitions from a target ontology.
 
