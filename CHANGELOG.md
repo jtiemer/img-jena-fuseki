@@ -8,6 +8,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 
 - [ADR-001](docs/architecture/001-backup-and-dr.md): Backup, restore, and disaster recovery architecture ([#139](https://github.com/jtiemer/perfectly-good-fuseki/issues/139)).
@@ -213,7 +215,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   search, read-only root filesystem, Apache Shiro HTTP Basic auth, log4j2 structured logging, CI pipeline,
   and initial documentation.
 
-[Unreleased]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.1.10...v0.2.0
 [0.1.10]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.1.0...v0.1.10
 [0.1.0]: https://github.com/jtiemer/perfectly-good-fuseki/compare/v0.0.7...v0.1.0
