@@ -2,6 +2,7 @@
 
 import os
 import uuid
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
+from dep_check import check_moto_version_warning, check_python_test_dependencies, resolve_moto_image_ref
 from ephemeral import ephemeral_label_args, sweep_stale_ephemeral_resources, teardown_ephemeral
 from perfectly_good_fuseki.common import DEFAULT_HOST, DEFAULT_IMAGE_NAME, find_repo_root, run_cmd
 from perfectly_good_fuseki.container import detect_runtime, find_free_port, image_exists
@@ -34,6 +36,22 @@ class FusekiInstance:
 
 _PASSED_CAPS: set[str] = set()
 _FAILED_CAPS: set[str] = set()
+_DEP_WARNINGS: list[str] = []
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _ = config
+    _DEP_WARNINGS.clear()
+    _DEP_WARNINGS.extend(check_python_test_dependencies(ROOT_DIR))
+    for msg in _DEP_WARNINGS:
+        warnings.warn(msg, pytest.PytestWarning, stacklevel=1)
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    _ = config
+    if not _DEP_WARNINGS:
+        return []
+    return [f"dep-check warning: {msg}" for msg in _DEP_WARNINGS]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -111,6 +129,25 @@ def test_image(runtime: str) -> str:
     ref = f"{image_name}:{tag}"
     if not image_exists(ref, runtime=runtime):
         build_image(repo_root=ROOT_DIR, image_name=image_name, tag=tag, for_tests=True, runtime=runtime)
+    return ref
+
+
+@pytest.fixture(scope="session")
+def moto_image(runtime: str) -> str:
+    """Resolve pinned Moto S3 image: check local store first, pull only if absent, warn if outdated."""
+    ref, pinned_version = resolve_moto_image_ref(ROOT_DIR)
+    if not image_exists(ref, runtime=runtime):
+        run_cmd([runtime, "pull", ref], capture=True)
+
+    probe = run_cmd(
+        [runtime, "run", "--rm", "--entrypoint", "python", ref, "-c", "import moto; print(moto.__version__)"],
+        check=False,
+        capture=True,
+    )
+    detected = probe.stdout.strip() if probe.returncode == 0 else None
+    warn_msg = check_moto_version_warning(detected, pinned_version=pinned_version)
+    if warn_msg:
+        warnings.warn(warn_msg, pytest.PytestWarning, stacklevel=1)
     return ref
 
 

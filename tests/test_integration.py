@@ -2,7 +2,6 @@
 
 import gzip
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -1658,14 +1657,13 @@ def test_streaming_backup_and_atomic_cold_restore_dr_drill(runtime: str, test_im
 
 
 @pytest.mark.capability("s3_worm_backup_dr")
-def test_s3_worm_backup_and_cold_restore_dr_drill(runtime: str, test_image: str) -> None:
+def test_s3_worm_backup_and_cold_restore_dr_drill(runtime: str, test_image: str, moto_image: str) -> None:
     """End-to-end S3 WORM DR drill against motoserver/moto: lock + 403 DELETE proof + fresh container cold restore."""
     import boto3
     from botocore.config import Config as BotocoreConfig
     from botocore.exceptions import ClientError
 
     suffix = uuid.uuid4().hex[:8]
-    moto_image = os.environ.get("PGFUSEKI_MOTO_IMAGE", "docker.io/motoserver/moto:latest")
     moto_cname = f"pgfuseki-it-moto-{suffix}"
     src_cname = f"pgfuseki-it-s3src-{suffix}"
     src_vname = f"pgfuseki-it-s3src-data-{suffix}"

@@ -51,24 +51,31 @@ jobs:
       - name: Sync Locked Dev Environment
         run: uv sync --locked --python 3.14 --group dev
 
-      - name: Install Checksummed Hadolint & Trivy
+      - name: Ensure Checksummed Hadolint & Trivy (Local-First)
         run: |
           set -euo pipefail
           source ci-tools.env
 
-          curl -fsSL "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
-            -o /tmp/hadolint
-          printf '%s  /tmp/hadolint\n' "${HADOLINT_LINUX_X86_64_SHA256}" | sha256sum -c -
-          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
-          rm -f /tmp/hadolint
+          if command -v hadolint >/dev/null 2>&1 && hadolint --version 2>&1 | grep -qF "${HADOLINT_VERSION}"; then
+            echo "Using pre-installed hadolint ${HADOLINT_VERSION}"
+          else
+            curl -fsSL "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
+              -o /tmp/hadolint
+            printf '%s  /tmp/hadolint\n' "${HADOLINT_LINUX_X86_64_SHA256}" | sha256sum -c -
+            sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
+            rm -f /tmp/hadolint
+          fi
 
-          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
-            -o /tmp/trivy.tar.gz
-          printf '%s  /tmp/trivy.tar.gz\n' "${TRIVY_LINUX_64BIT_SHA256}" | sha256sum -c -
-          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
-          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
-          rm -f /tmp/trivy /tmp/trivy.tar.gz
-
+          if command -v trivy >/dev/null 2>&1 && trivy --version 2>&1 | grep -qF "Version: ${TRIVY_VERSION}"; then
+            echo "Using pre-installed trivy ${TRIVY_VERSION}"
+          else
+            curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+              -o /tmp/trivy.tar.gz
+            printf '%s  /tmp/trivy.tar.gz\n' "${TRIVY_LINUX_64BIT_SHA256}" | sha256sum -c -
+            tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+            sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+            rm -f /tmp/trivy /tmp/trivy.tar.gz
+          fi
       - name: Cache Pre-commit Environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -192,26 +199,29 @@ jobs:
           name: fuseki-image-${{ matrix.target.arch }}-${{ github.sha }}
           path: /tmp
 
-      - name: Install Checksummed Trivy
+      - name: Ensure Checksummed Trivy (Local-First)
         env:
           TRIVY_ARCH: ${{ matrix.target.trivy_arch }}
         run: |
           set -euo pipefail
           source ci-tools.env
 
-          case "${TRIVY_ARCH}" in
-            64bit) EXPECTED_SHA="${TRIVY_LINUX_64BIT_SHA256}" ;;
-            ARM64) EXPECTED_SHA="${TRIVY_LINUX_ARM64_SHA256}" ;;
-            *) echo "Unsupported Trivy architecture: ${TRIVY_ARCH}" >&2; exit 1 ;;
-          esac
+          if command -v trivy >/dev/null 2>&1 && trivy --version 2>&1 | grep -qF "Version: ${TRIVY_VERSION}"; then
+            echo "Using pre-installed trivy ${TRIVY_VERSION}"
+          else
+            case "${TRIVY_ARCH}" in
+              64bit) EXPECTED_SHA="${TRIVY_LINUX_64BIT_SHA256}" ;;
+              ARM64) EXPECTED_SHA="${TRIVY_LINUX_ARM64_SHA256}" ;;
+              *) echo "Unsupported Trivy architecture: ${TRIVY_ARCH}" >&2; exit 1 ;;
+            esac
 
-          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz" \
-            -o /tmp/trivy.tar.gz
-          printf '%s  /tmp/trivy.tar.gz\n' "${EXPECTED_SHA}" | sha256sum -c -
-          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
-          sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
-          rm -f /tmp/trivy /tmp/trivy.tar.gz
-
+            curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz" \
+              -o /tmp/trivy.tar.gz
+            printf '%s  /tmp/trivy.tar.gz\n' "${EXPECTED_SHA}" | sha256sum -c -
+            tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+            sudo install -m 0755 /tmp/trivy /usr/local/bin/trivy
+            rm -f /tmp/trivy /tmp/trivy.tar.gz
+          fi
       - name: Scan Exported Image for CVEs
         run: |
           trivy image \
