@@ -61,6 +61,7 @@ def build_payload_key(
     *,
     prefix: str = "",
     encryption: EncryptionKind = "none",
+    source_host: str | None = None,
 ) -> str:
     """Construct a deterministic, date-partitioned object key for a dataset backup."""
     ds = validate_dataset_name(dataset)
@@ -69,7 +70,8 @@ def build_payload_key(
     ext = COMPRESSION_EXTENSIONS[compression]
     if encryption != "none":
         ext = f"{ext}.enc"
-    rel = f"{ds}/{utc_dt:%Y}/{utc_dt:%m}/{utc_dt:%d}/{ds}_{stamp}_{tier}{ext}"
+    host_part = f"_{source_host}" if source_host else ""
+    rel = f"{ds}/{utc_dt:%Y}/{utc_dt:%m}/{utc_dt:%d}/{ds}{host_part}_{stamp}_{tier}{ext}"
     clean_prefix = validate_prefix(prefix)
     full = f"{clean_prefix}/{rel}" if clean_prefix else rel
     return sanitize_object_key(full)
@@ -123,6 +125,9 @@ class BackupManifest:
     storage_class: str = "STANDARD"
     payload_key: str = ""
     encryption_metadata: dict[str, Any] = field(default_factory=dict)
+    source_host: str = ""
+    started_at: str = ""
+    completed_at: str = ""
 
     def __post_init__(self) -> None:
         if self.schema_version != MANIFEST_SCHEMA_VERSION:
@@ -183,6 +188,12 @@ class BackupManifest:
         }
         if self.encryption_metadata:
             doc["encryption_metadata"] = dict(self.encryption_metadata)
+        if self.source_host:
+            doc["source_host"] = self.source_host
+        if self.started_at:
+            doc["started_at"] = self.started_at
+        if self.completed_at:
+            doc["completed_at"] = self.completed_at
         return doc
 
     def to_json_bytes(self) -> bytes:
@@ -299,4 +310,7 @@ class BackupManifest:
             storage_class=str(parsed.get("storage_class", "STANDARD")).upper(),
             payload_key=payload_key,
             encryption_metadata=enc_meta,
+            source_host=str(parsed.get("source_host") or ""),
+            started_at=str(parsed.get("started_at") or ""),
+            completed_at=str(parsed.get("completed_at") or ""),
         )

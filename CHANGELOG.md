@@ -32,6 +32,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Pluggable in-flight client-side streaming AEAD encryption (`--encryption x25519` hybrid public-key and
   `--encryption aws-kms` encrypt-only envelope encryption, optional `cryptography>=44.0` extra `[crypto]`), manifest
   `encryption_metadata` backward-compatible with `schema_version: 1`, and Moto S3+KMS zero-plaintext DR drill (#143).
+- Backup filename & manifest provenance (`source_host`, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` /
+  `--source-host`) and per-dataset conservative RPO timestamps (`created_at` backdated by 1 minute from `started_at`,
+  with exact `started_at`/`completed_at` recorded in the manifest).
 
 ## [0.2.0] - 2026-12-21
 

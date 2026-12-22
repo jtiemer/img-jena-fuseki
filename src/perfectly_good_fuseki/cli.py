@@ -194,6 +194,7 @@ def _cmd_data_compact(args: argparse.Namespace) -> int:
 def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
     overrides: dict[str, object] = {}
     for attr, key in (
+        ("source_host", "source_host"),
         ("source_mode", "source_mode"),
         ("url", "url"),
         ("username", "username"),
@@ -877,6 +878,11 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         choices=["http-stream", "admin-api", "offline-tdb2"],
         default=None,
         help="Backup source mode (default: http-stream).",
+    )
+    p_dbackup.add_argument(
+        "--source-host",
+        default=None,
+        help="Originating host/instance label for backup filenames & manifest (default: local hostname).",
     )
     p_dbackup.add_argument("--url", default=None, help="Fuseki base URL (default: http://127.0.0.1:3030).")
     p_dbackup.add_argument(
