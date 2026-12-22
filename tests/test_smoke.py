@@ -154,6 +154,9 @@ def test_dockerfile_declares_oci_labels_healthcheck_and_container_jvm_defaults()
     assert "HEALTHCHECK " in dockerfile and "/$/ping" in dockerfile
     assert "DATASET_NAME=default" in dockerfile
     assert "Invalid DATASET_NAME" in entrypoint
+    assert "--compress=zip-6" in dockerfile and "--compress=2" not in dockerfile
+    assert "--multi-release 21" not in dockerfile
+    assert "java.desktop" not in dockerfile
     for text in (dockerfile, entrypoint):
         assert "-XX:InitialRAMPercentage=25.0" in text
         assert "-XX:MaxRAMPercentage=75.0" in text

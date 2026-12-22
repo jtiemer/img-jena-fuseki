@@ -81,9 +81,12 @@ RUN find /fuseki -type f \( -name "*.bat" -o -name "*.cmd" -o -name "*.exe" \) -
 
 # Build custom minimal JRE using jdeps + jlink
 #hadolint ignore=SC2046
-RUN java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
+RUN JAVA_SPEC_VER=$(java -XshowSettings:properties -version 2>&1 \
+      | awk -F= '/java\.specification\.version/ {gsub(/ /, "", $2); print $2; exit}') \
+    && test -n "${JAVA_SPEC_VER}" \
+    && java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
     && RAW_DEPS=$(jdeps \
-      --multi-release 21 \
+      --multi-release "${JAVA_SPEC_VER}" \
       --ignore-missing-deps \
       --print-module-deps \
       --recursive \
@@ -94,13 +97,13 @@ RUN java --list-modules | cut -d'@' -f1 > /tmp/valid_modules.txt \
       | grep -F -x -f /tmp/valid_modules.txt \
       | sort -u \
       | paste -sd, -) \
-    && echo "Validated JDK modules: ${MODULES}" \
+    && echo "Validated JDK ${JAVA_SPEC_VER} modules: ${MODULES}" \
     && jlink \
-      --add-modules "${MODULES},jdk.unsupported,jdk.crypto.ec,jdk.zipfs,java.naming,java.security.jgss,java.sql,java.desktop,java.management" \
+      --add-modules "${MODULES},jdk.crypto.ec,jdk.zipfs,java.management" \
       --strip-debug \
       --no-man-pages \
       --no-header-files \
-      --compress=2 \
+      --compress=zip-6 \
       --output /custom-jre \
     && for cert in /tmp/valid-certs/*.crt; do \
          [ -f "$cert" ] || continue; \

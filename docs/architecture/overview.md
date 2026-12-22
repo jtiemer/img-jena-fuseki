@@ -23,8 +23,9 @@ respectable, fully accounted-for arrangement.
    defaults, downloading from `downloads.apache.org` with automatic `archive.apache.org` fallback and verifying
    against repo-pinned SHA-512 checksums).
 3. Prunes Windows scripts (`*.bat`, `*.cmd`) and other superfluous plumage.
-4. Runs `jdeps` against all JARs to identify required JDK modules, then `jlink` to assemble a minimal custom JRE
-   (`/custom-jre`) with `--strip-debug`, `--no-man-pages`, `--no-header-files`, `--compress=2`.
+4. Runs `jdeps` (aligned to the builder JDK's multi-release specification version) against all JARs to identify
+   required JDK modules, then `jlink` to assemble a minimal custom JRE (`/custom-jre`) with `--strip-debug`,
+   `--no-man-pages`, `--no-header-files`, `--compress=zip-6`.
 
 ### Stage 2: Runtime (`alpine:3.25`)
 
