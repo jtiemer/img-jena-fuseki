@@ -9,9 +9,11 @@ respectable, fully accounted-for arrangement.
   multi-arch digest-pinned `eclipse-temurin:25-jdk-alpine` (kept current via Dependabot `docker` PRs).
 - **Database Engine**: Apache Jena / Fuseki (TDB2 storage) with bundled Jena CLI tools.
 - **Search Engine**: Apache Lucene (integrated via `jena-text`).
-- **Security**: Apache Shiro (HTTP Basic authentication, salted `PasswordMatcher` credentials, RBAC, fail-closed default credential guard).
-- **Logging**: log4j2 (Console plain text and ConsoleJson structured JSON output).
-- **CI/CD**: GitHub Actions with Dependabot for dependency updates.
+- **Transport & Auth**: Optional Jetty 12 TLS/mTLS (`:8443`, PEM & PKCS12/JKS), optional `ForwardedRequestCustomizer`,
+  and Apache Shiro `2.2.1` (default 4-role HTTP Basic Auth + compiled `pgfuseki-shiro-auth.jar` for OIDC/JWT &
+  proxy-header RBAC).
+- **Logging**: log4j2 (`Console` plain text and `ConsoleJson` single-line JSON).
+- **CI/CD**: GitHub Actions (SHA-pinned) with Dependabot and weekly Jena/OSV checks.
 
 ## Multi-Stage Build
 
@@ -22,22 +24,20 @@ respectable, fully accounted-for arrangement.
 2. Downloads and extracts the pinned Apache Jena Fuseki and Jena CLI tools (`fuseki-versions.env` / `Dockerfile`
    defaults, downloading from `downloads.apache.org` with automatic `archive.apache.org` fallback and verifying
    against repo-pinned SHA-512 checksums).
-3. Prunes Windows scripts (`*.bat`, `*.cmd`) and other superfluous plumage.
-4. Runs `jdeps` (aligned to the builder JDK's multi-release specification version) against all JARs to identify
-   required JDK modules, then `jlink` to assemble a minimal custom JRE (`/custom-jre`) with `--strip-debug`,
-   `--no-man-pages`, `--no-header-files`, `--compress=zip-6`.
+3. Prunes Windows scripts (`*.bat`, `*.cmd`, `*.exe`).
+4. Compiles `src/shiro-auth` into `/fuseki/app/pgfuseki-shiro-auth.jar` against Fuseki's bundled Shiro/Servlet/Gson
+   classes (zero external JAR dependencies).
+5. Runs `jdeps` against all JARs and assembles `/custom-jre` via `jlink` (`--strip-debug`, `--no-man-pages`,
+   `--no-header-files`, `--compress=zip-6`).
 
 ### Stage 2: Runtime (`alpine:3.25`)
 
-1. Propagates any validated corporate CA certificates from Stage 1 and installs minimal system utilities
-   (`ca-certificates`, `tzdata`, `bash`, `curl`).
-2. Creates non-privileged user `fuseki` (UID 10001, GID 10001).
-3. Copies custom JRE, Fuseki binaries, Jena CLI tools, entrypoint, and configuration files.
-4. Stamps standard `org.opencontainers.image.*` labels (`title`, `description`, `source`, `licenses`, `version`,
-   `revision`, `created`) plus `io.github.jtiemer.fuseki.version`, and declares a `HEALTHCHECK` against
-   `http://127.0.0.1:3030/$/ping`.
-5. Final image size: ~171 MB.
-
+1. Propagates optional corporate CA certs and installs minimal utilities (`ca-certificates`, `tzdata`, `bash`, `curl`,
+   `openssl`).
+2. Creates non-privileged user `fuseki` (`10001:10001`).
+3. Copies `/custom-jre`, Fuseki + `pgfuseki-shiro-auth.jar`, Jena CLI tools, `entrypoint.sh`, and default configs.
+4. Exposes `3030` (HTTP) and `8443` (optional HTTPS), stamps OCI labels, and declares a TLS/mTLS-aware `HEALTHCHECK`
+   against `/$/ping`.
 ## Security Model
 
 - **Unprivileged Execution**: Runs as user `fuseki` (UID 10001, GID 10001). No root access in the runtime container.
@@ -52,8 +52,7 @@ respectable, fully accounted-for arrangement.
 
 ## HTTP API Endpoints
 
-Exposed on port `3030`:
-
+Exposed on port `3030` (default HTTP) or `8443` (`ENABLE_TLS=true`, closing `:3030`):
 | Endpoint | Auth | Description |
 |---|---|---|
 | `/<dataset>/query` | Basic Auth (`admin`, `rw_user`, `ro_user`) | SPARQL 1.1 Query |
@@ -82,6 +81,8 @@ Exposed on port `3030`:
 | `LOGGING` | `-Dlog4j.configurationFile=...log4j2.xml` | JVM logging flags |
 | `JVM_ARGS` | `-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0` | Container-aware JVM heap flags (scales to cgroup memory limit) |
 | `SSL_CERT_FILE` | `/etc/ssl/certs/ca-certificates.crt` | CA certificates trust bundle |
+| `ENABLE_TLS`, `TLS_*`, `TRUST_PROXY_HEADERS` | `false` | Optional native Jetty TLS/mTLS & reverse-proxy headers — see [tls-and-proxy.md](../operations/tls-and-proxy.md) |
+| `AUTH_MODE`, `JWT_*`, `PROXY_*`, `AUTH_ROLE_MAP_*` | `basic` | Optional Shiro `2.2.1` OIDC/JWT or proxy-header SSO — see [enterprise-identity.md](../operations/enterprise-identity.md) |
 
 ## Configuration Defaults
 
@@ -92,3 +93,10 @@ Defined in `config/config.ttl`:
     - `rdfs:label`, `skos:prefLabel`, `skos:altLabel` → field `text`.
     - `rdfs:comment`, `skos:definition` → field `text_long`.
 - TDB2 data: `/fuseki/data/default`. Lucene index: `/fuseki/data/default-lucene`.
+
+## Architecture Decision Records (ADRs)
+
+| ADR | Topic | Status |
+|---|---|---|
+| [ADR-001](001-backup-and-dr.md) | Backup, Restore, and Disaster Recovery Architecture | Implemented |
+| [ADR-002](002-tls-and-identity.md) | Transport Security (TLS/mTLS), DMZ Reverse-Proxy Topology, and Enterprise Identity | Implemented |

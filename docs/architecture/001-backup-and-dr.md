@@ -1,6 +1,6 @@
-# ADR: Backup, Restore, and Disaster Recovery Architecture
+# ADR-001: Backup, Restore, and Disaster Recovery Architecture
 
-- **Status**: Accepted (Spike `#139`, Epic `#9`)
+- **Status**: Implemented (Spike [#139](https://github.com/jtiemer/perfectly-good-fuseki/issues/139), Epic [#9](https://github.com/jtiemer/perfectly-good-fuseki/issues/9))
 - **Date**: 2026-12-22
 - **Target Runtime**: `pgfuseki` (`v0.2.0+`, Apache Jena Fuseki `6.4.0`, TDB2 + embedded Lucene, Python `>=3.14`)
 
@@ -87,7 +87,7 @@ All assumptions were verified empirically against `localhost/pgfuseki:0.2.0-test
 - Cloud SDKs (`boto3`, future Azure SDK), backup orchestration, and cloud credentials **never** live inside the
   `pgfuseki` container image.
 - The backup/restore engine ships as a modular Python runner usable both locally (`pgf data backup|restore`) and in
-  standalone production CronJob/sidecar templates (`#91`), receiving minimal credentials injected at startup from the
+  standalone production CronJob/sidecar templates ([#91](https://github.com/jtiemer/perfectly-good-fuseki/issues/91)), receiving minimal credentials injected at startup from the
   orchestrator's secret store / IAM Workload Identity.
 - Writing to a locally mounted volume uses the exact same `http-stream` pipeline with `target: filesystem` — no
   custom Java Fuseki plugins to maintain across Apache Jena upgrades.
@@ -162,22 +162,13 @@ Precedence: **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file**
 - Emits structured single-line JSON logs matching `ConsoleJson`.
 
 ---
+## Implemented Scope (Epic [#9](https://github.com/jtiemer/perfectly-good-fuseki/issues/9))
 
-## Sequenced Implementation Roadmap (Epic `#9`)
+1. **[#140](https://github.com/jtiemer/perfectly-good-fuseki/issues/140)** — `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & dedicated `backup_user` role (`config/shiro.ini`). *(Done)*
+2. **[#141](https://github.com/jtiemer/perfectly-good-fuseki/issues/141)** — Core streaming `zstd` backup/restore engine, dual SHA-256 manifests, `filesystem` target, atomic `--mode cold` (`tdb2.tdbloader` + `jena.textindexer`) & opt-in `--mode live`. *(Done)*
+3. **[#142](https://github.com/jtiemer/perfectly-good-fuseki/issues/142)** — Write-only AWS S3 target (Object Lock WORM, GFS tags, SSE/KMS, multipart) + pinned `motoserver/moto` DR drill. *(Done)*
+4. **[#33](https://github.com/jtiemer/perfectly-good-fuseki/issues/33)** — Non-WORM `data prune` (`min_keep_per_dataset >= 1`) + AWS S3 & Azure Blob lifecycle policy JSON (`data lifecycle-policy`). *(Done)*
+5. **[#143](https://github.com/jtiemer/perfectly-good-fuseki/issues/143)** — In-flight client-side AEAD encryption (`x25519` hybrid & `aws-kms` encrypt-only) + Moto S3+KMS zero-plaintext drill. *(Done)*
+6. **[#34](https://github.com/jtiemer/perfectly-good-fuseki/issues/34)** — Write-only Azure Blob / ADLS Gen2 target (append-only Block Blob streaming, Blob Index Tags, access tiers, WORM immutability) + pinned `azurite` DR drill. *(Done)*
 
-1. **`#140` — Runtime `FUSEKI_BACKUPS` symlink & dedicated `backup_user` role**: Wire `FUSEKI_BACKUPS` (default
-   `/fuseki/data/backups`) -> `$FUSEKI_BASE/backups` in `entrypoint.sh`, add dedicated `backup_user` (`backup =
-   gsp:read`) in `config/shiro.ini` with fail-closed guard, and add `--read-only` integration coverage.
-2. **`#141` — Core Python backup/restore engine + filesystem target** *(supersedes `#31` and `#32`)*: Declarative
-   config schema, streaming `GET /{dataset}/get` + `zstd`, JSON manifest + SHA-256 verification, `filesystem` target,
-   `--mode cold` (`tdb2.tdbloader` + `jena.textindexer` atomic swap) and `--mode live`, plus offline `tdb2.tdbbackup`
-   fallback.
-3. **`#142` — AWS S3 target + Moto end-to-end DR drill**: S3 multipart streaming, GFS tiering + Object Lock
-   `RetainUntilDate`, SSE headers, write-only IAM posture, and automated CI DR drills against `motoserver/moto` proving
-   WORM blocks `DeleteObject` and full backup -> restore -> SPARQL + Lucene verification succeeds.
-4. **`#33` — Tiered pruning & S3 Lifecycle policies**: Explicit opt-in GFS pruning for non-WORM `filesystem` targets +
-   generated/documented S3 Lifecycle policies for WORM buckets.
-5. **`#143` — Client-side streaming AEAD encryption (Follow-on)**: Pluggable `age` (X25519 public-key) / AWS KMS
-   encrypt-only envelope encryption in the existing transform pipeline.
-6. **`#34` — Azure Blob / ADLS Gen2 target + Azurite drill (Follow-on)**: Pluggable Azure target adapter matching the
-   S3 contract, tested live against Microsoft `Azurite`.
+Follow-on multi-cloud operator presets (DigitalOcean Spaces, R2, B2, Hetzner, Scaleway) are tracked in [#153](https://github.com/jtiemer/perfectly-good-fuseki/issues/153).

@@ -2,9 +2,8 @@
 
 Step-by-step, copy-pasteable guide for deploying `pgfuseki` across every supported transport topology.
 
-For architectural rationale and upcoming enterprise SSO (`#29`), see
-[ADR: TLS, DMZ Reverse Proxy & Enterprise Identity](../architecture/tls-and-identity.md).
-
+For architecture rationale and enterprise SSO ([enterprise-identity.md](enterprise-identity.md)), see
+[ADR-002: TLS, DMZ Reverse Proxy & Enterprise Identity](../architecture/002-tls-and-identity.md).
 ---
 
 ## Quick Decision Table: Which Mode Do I Need?

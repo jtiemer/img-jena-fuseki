@@ -4,9 +4,9 @@ Operating procedures for the containerized Fuseki service.
 
 ## Health Checks
 
-The image defines a built-in `HEALTHCHECK` polling `http://127.0.0.1:3030/$/ping` every 30s (`--timeout=5s`,
-`--start-period=30s`, `--retries=3`). Unauthenticated GET to `/$/ping` returns HTTP 200 with an ISO 8601 timestamp.
-Suitable for liveness/readiness probes, and for settling disputes about whether the container is merely resting.
+The built-in `HEALTHCHECK` polls `/$/ping` every 30s (`http://127.0.0.1:3030/$/ping` by default, or
+`https://127.0.0.1:${TLS_PORT:-8443}/$/ping` when `ENABLE_TLS=true`, with optional `TLS_HEALTHCHECK_CERT_PATH` /
+`TLS_HEALTHCHECK_KEY_PATH` for mTLS). Unauthenticated GET returns HTTP 200 with an ISO 8601 timestamp.
 
 ```bash
 curl -fsS http://localhost:3030/$/ping
@@ -45,7 +45,7 @@ docker volume inspect fuseki-dev-data
 
 ## Backup & Restore
 
-Full architecture details live in [Backup & DR Architecture](../architecture/backup-and-dr.md). The external Python
+Full architecture details live in [ADR-001: Backup & DR](../architecture/001-backup-and-dr.md). The external Python
 backup/restore engine (`pgfuseki data backup|list|verify|restore`, also runnable standalone via
 `python -m perfectly_good_fuseki.backup`) keeps cloud SDKs and credentials outside the `pgfuseki` container image.
 
@@ -121,9 +121,10 @@ pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
 # Generate Azure Storage Blob Management Policy JSON from retention.tiers:
 pgfuseki data lifecycle-policy --provider azure --azure-container fuseki-dr-backups --output azure-lifecycle.json
 ```
-### Retention Pruning & S3 Lifecycle Policy (`#33`)
 
-Both local non-WORM pruning and AWS S3 Lifecycle policy generation read the same `retention.tiers` block:
+### Retention Pruning & Cloud Lifecycle Policies
+
+Both local non-WORM pruning and AWS S3 / Azure Blob Lifecycle policy generation read the same `retention.tiers` block:
 
 ```bash
 # Preview and execute non-WORM local filesystem pruning (enforces min_keep_per_dataset >= 1 floor):
@@ -136,9 +137,9 @@ aws s3api put-bucket-lifecycle-configuration --bucket my-worm-backups \
   --lifecycle-configuration file://s3-lifecycle.json
 ```
 
-- Client-side `prune` is intentionally restricted to non-WORM `filesystem` targets and fails closed on `s3` targets.
+- Client-side `prune` is restricted to non-WORM `filesystem` targets and fails closed on `s3` and `azure-blob` targets.
 
-### Client-Side Streaming AEAD Encryption (`#143`)
+### Client-Side Streaming AEAD Encryption
 
 Install the optional crypto dependency (`pip install 'perfectly-good-fuseki[crypto]'`, included in `uv sync --group dev`)
 for zero-knowledge in-flight chunked AES-256-GCM encryption:
@@ -194,9 +195,9 @@ Default users:
 **Fail-closed startup guard**: the container refuses to start if `shiro.ini` still contains the shipped development
 hashes (`change-me`). For local development only, opt in explicitly with `-e ALLOW_DEFAULT_CREDENTIALS=true`.
 
-**Production**: mount a custom `shiro.ini` with unique salted password hashes at `/fuseki/config/shiro.ini:ro` (for
-enterprise SSO via Azure AD / Entra ID OIDC/SAML, see issue `#29`). Generate salted Shiro `PasswordMatcher` hashes
-using either:
+**Production**: mount a custom `shiro.ini` with unique salted password hashes at `/fuseki/config/shiro.ini:ro`, or
+configure dynamic enterprise SSO via [Enterprise Identity Guide](enterprise-identity.md). Generate salted Shiro
+`PasswordMatcher` hashes using either:
 
 - **Argon2id (recommended, Shiro 2 CLI hasher)**: `java -jar shiro-tools-hasher-<version>-cli.jar -p` (outputs
   `"$shiro2$argon2id$..."`).

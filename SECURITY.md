@@ -49,9 +49,12 @@ gh attestation verify oci://ghcr.io/jtiemer/pgfuseki:<version>-amd64 \
 - Runs as non-root `fuseki` (`UID/GID 10001:10001`).
 - Designed for `--read-only` root filesystems (`/fuseki/run` and `/tmp` on `tmpfs`, `/fuseki/data` on a persistent
   volume).
-- **Fail-closed default credentials**: the entrypoint refuses to start if `shiro.ini` still contains any of the three
-  shipped development password hashes (`admin`, `rw_user`, `ro_user`), unless `ALLOW_DEFAULT_CREDENTIALS=true` is
-  explicitly passed for local development. Always mount a custom `shiro.ini` with unique salted hashes in production.
+- **Fail-closed default credentials**: refuses startup if `shiro.ini` contains any of the four shipped development
+  hashes (`admin`, `rw_user`, `ro_user`, `backup_user`) in basic/hybrid auth modes, unless
+  `ALLOW_DEFAULT_CREDENTIALS=true` is explicitly set for local development.
+- **Transport & proxy hardening**: optional native Jetty 12 TLS 1.2/1.3 (`:8443`, PEM or PKCS12/JKS, closes plaintext
+  `:3030`) and mTLS (`TLS_CLIENT_AUTH=need`). `TRUST_PROXY_HEADERS` defaults to `false`; `AUTH_MODE=proxy-header` fails
+  closed unless mTLS, a shared proxy secret, or explicit `ALLOW_UNAUTHENTICATED_PROXY_HEADERS=true` is configured.
 
 ## Reporting a Vulnerability
 

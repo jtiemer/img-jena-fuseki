@@ -5,8 +5,7 @@ using Apache Shiro `2.2.1` — with **zero static users** in `shiro.ini` and **z
 or leave groups.
 
 For architecture diagrams and threat model, see
-[ADR: TLS, DMZ Reverse Proxy & Enterprise Identity](../architecture/tls-and-identity.md).
-
+[ADR-002: TLS, DMZ Reverse Proxy & Enterprise Identity](../architecture/002-tls-and-identity.md).
 ---
 
 ## Default Behavior (Zero-Magic Local Dev)
