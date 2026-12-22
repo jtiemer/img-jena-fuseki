@@ -5,7 +5,7 @@ import hashlib
 import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import BinaryIO, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from perfectly_good_fuseki.backup.config import CompressionKind, EncryptionKind, PipelineConfig
 from perfectly_good_fuseki.backup.manifest import BackupManifest
@@ -183,15 +183,21 @@ def _make_decompressor(kind: CompressionKind) -> StreamTransform:
 class StreamingBackupEncoder:
     """Single-pass streaming encoder: N-Quads -> compress -> [encrypt] -> dual SHA-256."""
 
-    def __init__(self, pipeline: PipelineConfig) -> None:
+    def __init__(self, pipeline: PipelineConfig, *, kms_client: Any | None = None) -> None:
         self._pipeline = pipeline
+        self._kms_client = kms_client
         self._stats: EncodeStats | None = None
+        self._encryption_metadata: dict[str, Any] = {}
 
     @property
     def stats(self) -> EncodeStats:
         if self._stats is None:
             raise PipelineError("encoder stream has not finished yet")
         return self._stats
+
+    @property
+    def encryption_metadata(self) -> dict[str, Any]:
+        return dict(self._encryption_metadata)
 
     def encode(self, plaintext_chunks: Iterable[bytes]) -> Iterator[bytes]:
         plaintext_hasher = hashlib.sha256()
@@ -201,8 +207,15 @@ class StreamingBackupEncoder:
         counter = _NQuadLineCounter()
 
         compressor = _make_compressor(self._pipeline.compression, self._pipeline.compression_level)
-        encryptor = build_encryptor(self._pipeline.encryption)
+        if self._pipeline.encryption == "none":
+            encryptor: StreamTransform = NoOpTransform()
+            self._encryption_metadata = {}
+        else:
+            from perfectly_good_fuseki.backup.crypto import create_encryption_session
 
+            encryptor, self._encryption_metadata = create_encryption_session(
+                self._pipeline, kms_client=self._kms_client
+            )
         for chunk in plaintext_chunks:
             if not chunk:
                 continue
@@ -247,6 +260,8 @@ def decode_and_verify_stream(
     manifest: BackupManifest,
     *,
     sink: BinaryIO | None = None,
+    pipeline: PipelineConfig | None = None,
+    kms_client: Any | None = None,
 ) -> DecodeStats:
     """Stream payload -> decrypt -> decompress -> optional sink while verifying dual SHA-256 digests."""
     payload_hasher = hashlib.sha256()
@@ -254,9 +269,13 @@ def decode_and_verify_stream(
     payload_bytes = 0
     plaintext_bytes = 0
 
-    decryptor = build_decryptor(manifest.encryption)
-    decompressor = _make_decompressor(manifest.compression)
+    if manifest.encryption == "none":
+        decryptor: StreamTransform = NoOpTransform()
+    else:
+        from perfectly_good_fuseki.backup.crypto import create_decryption_session
 
+        decryptor = create_decryption_session(manifest, pipeline or PipelineConfig(), kms_client=kms_client)
+    decompressor = _make_decompressor(manifest.compression)
     for chunk in payload_chunks:
         if not chunk:
             continue

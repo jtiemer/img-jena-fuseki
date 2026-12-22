@@ -16,6 +16,9 @@ dependencies = []
 s3 = [
     "boto3>=1.35",
 ]
+crypto = [
+    "cryptography>=44.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/jtiemer/perfectly-good-fuseki"
@@ -29,6 +32,7 @@ pgf = "perfectly_good_fuseki.cli:main"
 [dependency-groups]
 dev = [
     "boto3>=1.35",
+    "cryptography>=44.0",
     "commitizen>=4.10.1",
     "pre-commit>=4.3.0",
     "pytest>=8.0",

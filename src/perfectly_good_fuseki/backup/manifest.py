@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -60,12 +60,15 @@ def build_payload_key(
     compression: CompressionKind,
     *,
     prefix: str = "",
+    encryption: EncryptionKind = "none",
 ) -> str:
     """Construct a deterministic, date-partitioned object key for a dataset backup."""
     ds = validate_dataset_name(dataset)
     utc_dt = created_at.astimezone(UTC)
     stamp = utc_dt.strftime("%Y%m%dT%H%M%SZ")
     ext = COMPRESSION_EXTENSIONS[compression]
+    if encryption != "none":
+        ext = f"{ext}.enc"
     rel = f"{ds}/{utc_dt:%Y}/{utc_dt:%m}/{utc_dt:%d}/{ds}_{stamp}_{tier}{ext}"
     clean_prefix = validate_prefix(prefix)
     full = f"{clean_prefix}/{rel}" if clean_prefix else rel
@@ -119,6 +122,7 @@ class BackupManifest:
     lock_mode: LockMode = "NONE"
     storage_class: str = "STANDARD"
     payload_key: str = ""
+    encryption_metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.schema_version != MANIFEST_SCHEMA_VERSION:
@@ -156,7 +160,7 @@ class BackupManifest:
         return parse_utc_iso(self.retain_until)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "schema_version": self.schema_version,
             "dataset": self.dataset,
             "created_at": self.created_at,
@@ -177,6 +181,9 @@ class BackupManifest:
             "storage_class": self.storage_class,
             "payload_key": self.payload_key,
         }
+        if self.encryption_metadata:
+            doc["encryption_metadata"] = dict(self.encryption_metadata)
+        return doc
 
     def to_json_bytes(self) -> bytes:
         return (json.dumps(self.as_dict(), indent=2, sort_keys=False) + "\n").encode("utf-8")
@@ -245,8 +252,20 @@ class BackupManifest:
         raw_enc = str(parsed["encryption"])
         if raw_enc == "none":
             encryption: EncryptionKind = "none"
+        elif raw_enc == "x25519":
+            encryption = "x25519"
+        elif raw_enc == "aws-kms":
+            encryption = "aws-kms"
         else:
             raise ManifestError(f"unsupported encryption in manifest: {raw_enc!r}")
+
+        raw_enc_meta = parsed.get("encryption_metadata")
+        if raw_enc_meta is None:
+            enc_meta: dict[str, Any] = {}
+        elif isinstance(raw_enc_meta, dict):
+            enc_meta = dict(raw_enc_meta)
+        else:
+            raise ManifestError("invalid encryption_metadata in manifest: must be a JSON object")
 
         raw_lock = str(parsed.get("lock_mode", "NONE")).upper()
         if raw_lock == "NONE":
@@ -279,4 +298,5 @@ class BackupManifest:
             lock_mode=lock_mode,
             storage_class=str(parsed.get("storage_class", "STANDARD")).upper(),
             payload_key=payload_key,
+            encryption_metadata=enc_meta,
         )

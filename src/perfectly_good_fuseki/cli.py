@@ -13,6 +13,7 @@ from perfectly_good_fuseki.auth import DEFAULT_SHIRO1_ITERATIONS, format_shiro_u
 from perfectly_good_fuseki.backup import (
     BackupConfigError,
     BackupSourceError,
+    CryptoError,
     IntegrityError,
     ManifestError,
     PipelineError,
@@ -205,6 +206,12 @@ def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
         ("data_dir", "data_dir"),
         ("image", "image"),
         ("config_dir", "config_dir"),
+        ("encryption", "encryption"),
+        ("x25519_public_key", "x25519_public_key"),
+        ("x25519_private_key_ref", "x25519_private_key_ref"),  # gitleaks:allow
+        ("kms_key_id", "kms_key_id"),
+        ("kms_region", "kms_region"),
+        ("kms_endpoint", "kms_endpoint_url"),
         ("compression", "compression"),
         ("compression_level", "compression_level"),
         ("target_type", "target_type"),
@@ -283,7 +290,7 @@ def _cmd_data_backup(args: argparse.Namespace) -> int:
             image=args.image or dev_img,
             dry_run=args.dry_run,
         )
-    except (BackupConfigError, BackupSourceError, PipelineError, ManifestError, TargetError) as exc:
+    except (BackupConfigError, BackupSourceError, CryptoError, PipelineError, ManifestError, TargetError) as exc:
         die(str(exc))
 
     if args.json:
@@ -343,7 +350,7 @@ def _cmd_data_verify(args: argparse.Namespace) -> int:
             cli_overrides=_backup_cli_overrides(args),
         )
         res = verify_backup(cfg, manifest_key=args.manifest, dataset=args.dataset)
-    except (BackupConfigError, IntegrityError, PipelineError, ManifestError, TargetError) as exc:
+    except (BackupConfigError, CryptoError, IntegrityError, PipelineError, ManifestError, TargetError) as exc:
         die(str(exc))
 
     if args.json:
@@ -393,6 +400,7 @@ def _cmd_data_restore(args: argparse.Namespace) -> int:
     except (
         BackupConfigError,
         BackupSourceError,
+        CryptoError,
         IntegrityError,
         PipelineError,
         ManifestError,
@@ -899,6 +907,16 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dbackup.add_argument(
         "--compression-level", type=int, default=None, help="Compression level (zstd 1-19, gzip 1-9)."
     )
+    p_dbackup.add_argument(
+        "--encryption",
+        choices=["none", "x25519", "aws-kms"],
+        default=None,
+        help="Client-side streaming AEAD encryption mode (default: none).",
+    )
+    p_dbackup.add_argument("--x25519-public-key", default=None, help="Base64/PEM X25519 public key for encryption.")
+    p_dbackup.add_argument("--kms-key-id", default=None, help="AWS KMS key ID/ARN for aws-kms envelope encryption.")
+    p_dbackup.add_argument("--kms-region", default=None, help="AWS region for KMS client (default: us-east-1).")
+    p_dbackup.add_argument("--kms-endpoint", default=None, help="Custom AWS KMS endpoint URL (e.g. Moto).")
     p_dbackup.add_argument("--tier", default=None, help="Explicit retention tier override (e.g. daily, weekly).")
     p_dbackup.add_argument("--volume", default=None, help="Container data volume (for offline-tdb2 / admin-api).")
     p_dbackup.add_argument("--data-dir", default=None, help="Host data directory (for offline-tdb2 / admin-api).")
@@ -927,6 +945,14 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dverify.add_argument("--dataset", default=None, help="Dataset name when verifying the latest backup.")
     _add_backup_target_args(p_dverify)
     p_dverify.add_argument(
+        "--x25519-private-key-ref",
+        default=None,
+        help="Secret reference for X25519 private key when verifying x25519-encrypted backups.",
+    )
+    p_dverify.add_argument("--kms-key-id", default=None, help="Optional AWS KMS key ID/ARN for decrypt verification.")
+    p_dverify.add_argument("--kms-region", default=None, help="AWS region for KMS client (default: us-east-1).")
+    p_dverify.add_argument("--kms-endpoint", default=None, help="Custom AWS KMS endpoint URL (e.g. Moto).")
+    p_dverify.add_argument(
         "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
     )
     p_dverify.add_argument("--json", action="store_true", help="Emit JSON output.")
@@ -954,6 +980,14 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         help="Required acknowledgement for --mode live because PUT /{dataset}/data does not clear Lucene.",
     )
     _add_backup_target_args(p_drestore)
+    p_drestore.add_argument(
+        "--x25519-private-key-ref",
+        default=None,
+        help="Secret reference for X25519 private key when restoring x25519-encrypted backups.",
+    )
+    p_drestore.add_argument("--kms-key-id", default=None, help="Optional AWS KMS key ID/ARN for aws-kms restore.")
+    p_drestore.add_argument("--kms-region", default=None, help="AWS region for KMS client (default: us-east-1).")
+    p_drestore.add_argument("--kms-endpoint", default=None, help="Custom AWS KMS endpoint URL (e.g. Moto).")
     p_drestore.add_argument("--volume", default=None, help="Target container volume for --mode cold.")
     p_drestore.add_argument("--data-dir", default=None, help="Target host data directory for --mode cold.")
     p_drestore.add_argument("--config-dir", default=None, help="Host config directory containing config.ttl.")

@@ -105,6 +105,18 @@ aws s3api put-bucket-lifecycle-configuration --bucket my-worm-backups \
 
 - Client-side `prune` is intentionally restricted to non-WORM `filesystem` targets and fails closed on `s3` targets.
 
+### Client-Side Streaming AEAD Encryption (`#143`)
+
+Install the optional crypto dependency (`pip install 'perfectly-good-fuseki[crypto]'`, included in `uv sync --group dev`)
+for zero-knowledge in-flight chunked AES-256-GCM encryption:
+
+- **`--encryption x25519`**: backup runner holds only the X25519 public key (`--x25519-public-key`); the private key
+  stays offline and is supplied only on `verify`/`restore` via `--x25519-private-key-ref env://...` or `file://...`.
+- **`--encryption aws-kms`**: backup runner calls only `kms:GenerateDataKey` (`--kms-key-id`); `kms:Decrypt` is
+  restricted to the break-glass restore role.
+- Encrypted payloads use `.enc` suffixes and record wrapped DEK metadata in `encryption_metadata` while preserving
+  full backward compatibility with `schema_version: 1` unencrypted manifests.
+
 ### Atomic Cold Restore (Default & Recommended)
 
 Verifies both `payload_sha256` and `plaintext_sha256` before touching live data, bulk-loads into a clean staging

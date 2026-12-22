@@ -17,3 +17,4 @@ capabilities:
   json_logging_exceptions: "Structured ConsoleJson single-line JSON logging including Java stack traces"
   backup_restore_dr: "Streaming backup (http-stream/admin-api/offline-tdb2, zstd, dual SHA-256 manifest) and atomic cold restore with Lucene rebuild"
   s3_worm_backup_dr: "AWS S3 target with Object Lock COMPLIANCE WORM, GFS tags, multipart streaming, and fresh-container DR restore against motoserver/moto"
+  encrypted_s3_kms_backup_dr: "Client-side streaming AEAD encryption (AWS KMS envelope) into S3 proving zero plaintext in ciphertext and full cold DR restore against Moto"

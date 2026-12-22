@@ -1952,3 +1952,195 @@ def test_s3_worm_backup_and_cold_restore_dr_drill(runtime: str, test_image: str,
         teardown_ephemeral(runtime, container=dr_cname, volume=dr_vname)
         teardown_ephemeral(runtime, container=src_cname, volume=src_vname)
         teardown_ephemeral(runtime, container=moto_cname)
+
+
+@pytest.mark.capability("encrypted_s3_kms_backup_dr")
+def test_encrypted_s3_kms_backup_and_cold_restore_dr_drill(runtime: str, test_image: str, moto_image: str) -> None:
+    """End-to-end Moto S3+KMS encrypted DR drill: zero plaintext in S3 ciphertext + cold restore into fresh Fuseki."""
+    import boto3
+    from botocore.config import Config as BotocoreConfig
+
+    suffix = uuid.uuid4().hex[:8]
+    moto_cname = f"pgfuseki-it-kmoto-{suffix}"
+    src_cname = f"pgfuseki-it-ksrc-{suffix}"
+    src_vname = f"pgfuseki-it-ksrc-data-{suffix}"
+    dr_cname = f"pgfuseki-it-kdr-{suffix}"
+    dr_vname = f"pgfuseki-it-kdr-data-{suffix}"
+    moto_port = find_free_port(DEFAULT_HOST, 5200)
+    src_port = find_free_port(DEFAULT_HOST, 3110)
+    dr_port = find_free_port(DEFAULT_HOST, src_port + 1)
+    labels = ephemeral_label_args()
+    bucket = f"pgfuseki-kms-dr-{suffix}"
+
+    run_cmd([runtime, "volume", "create", *labels, src_vname], capture=True)
+    run_cmd([runtime, "volume", "create", *labels, dr_vname], capture=True)
+    try:
+        run_cmd(
+            [runtime, "run", "-d", "--name", moto_cname, *labels, "-p", f"{moto_port}:5000", moto_image],
+            capture=True,
+        )
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                src_cname,
+                *labels,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-p",
+                f"{src_port}:3030",
+                "-v",
+                f"{src_vname}:/fuseki/data",
+                test_image,
+            ],
+            capture=True,
+        )
+
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            if http_request(DEFAULT_HOST, moto_port, "GET", "/moto-api/", timeout=2.0) is not None:
+                break
+            time.sleep(0.3)
+        assert wait_for_healthy(DEFAULT_HOST, src_port, timeout=45.0) is not None
+
+        moto_url = f"http://{DEFAULT_HOST}:{moto_port}"
+        s3_admin = boto3.client(
+            "s3",
+            endpoint_url=moto_url,
+            region_name="us-east-1",
+            aws_access_key_id=MOTO_TEST_CREDS[0],
+            aws_secret_access_key=MOTO_TEST_CREDS[1],
+            config=BotocoreConfig(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+        s3_admin.create_bucket(Bucket=bucket)
+        kms_admin = boto3.client(
+            "kms",
+            endpoint_url=moto_url,
+            region_name="us-east-1",
+            aws_access_key_id=MOTO_TEST_CREDS[0],
+            aws_secret_access_key=MOTO_TEST_CREDS[1],
+        )
+        kms_key_id = kms_admin.create_key(Description="pgfuseki DR test key")["KeyMetadata"]["KeyId"]
+
+        # Seed sensitive RDF triples.
+        upd = http_request(
+            DEFAULT_HOST,
+            src_port,
+            "POST",
+            "/default/update",
+            body=urllib.parse.urlencode(
+                {
+                    "update": (
+                        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+                        "INSERT DATA { <http://example.org/classified/alpha> "
+                        'rdfs:label "zero-knowledge-secret-term" . }'
+                    )
+                }
+            ),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            auth=RW_USER_AUTH,
+        )
+        assert upd is not None and upd.status in {200, 204}
+
+        cfg = BackupConfig(
+            source=FusekiSourceConfig(
+                mode="http-stream",
+                url=f"http://{DEFAULT_HOST}:{src_port}",
+                datasets=("default",),
+                username=BACKUP_USER_AUTH[0],
+                password=SecretRef("direct", BACKUP_USER_AUTH[1]),
+            ),
+            pipeline=PipelineConfig(
+                compression="none",
+                encryption="aws-kms",
+                kms_key_id=kms_key_id,
+                kms_region="us-east-1",
+                kms_endpoint_url=moto_url,
+                kms_access_key_id=SecretRef("direct", MOTO_TEST_CREDS[0]),
+                kms_secret_access_key=SecretRef("direct", MOTO_TEST_CREDS[1]),
+            ),
+            target=S3TargetConfig(
+                bucket=bucket,
+                region="us-east-1",
+                prefix="kms-dr",
+                endpoint_url=moto_url,
+                addressing_style="path",
+                access_key_id=SecretRef("direct", MOTO_TEST_CREDS[0]),
+                secret_access_key=SecretRef("direct", MOTO_TEST_CREDS[1]),
+            ),
+        )
+        results = run_backup(cfg)
+        assert len(results) == 1
+        res = results[0]
+        assert res.payload_key.endswith(".nq.enc")
+        assert res.manifest.encryption == "aws-kms"
+        assert res.manifest.encryption_metadata["algorithm"] == "AWS-KMS-AES-256-GCM-STREAM"
+
+        # Download raw ciphertext from Moto S3 and prove ZERO plaintext RDF strings exist in S3!
+        raw_ciphertext = s3_admin.get_object(Bucket=bucket, Key=res.payload_key)["Body"].read()
+        assert b"zero-knowledge-secret-term" not in raw_ciphertext
+        assert b"example.org/classified" not in raw_ciphertext
+
+        # Verify + cold-restore into fresh volume & container via KMS Decrypt.
+        verified = verify_backup(cfg, manifest_key=res.manifest_key)
+        assert verified.stats.plaintext_bytes == res.manifest.plaintext_bytes
+
+        restored = run_restore(
+            cfg,
+            manifest_key=res.manifest_key,
+            mode="cold",
+            data_volume=dr_vname,
+            image=test_image,
+            runtime=runtime,
+        )
+        assert restored.lucene_rebuilt is True
+
+        run_cmd(
+            [
+                runtime,
+                "run",
+                "-d",
+                "--name",
+                dr_cname,
+                *labels,
+                "--read-only",
+                "--tmpfs",
+                "/fuseki/run:mode=1777",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-p",
+                f"{dr_port}:3030",
+                "-v",
+                f"{dr_vname}:/fuseki/data",
+                test_image,
+            ],
+            capture=True,
+        )
+        assert wait_for_healthy(DEFAULT_HOST, dr_port, timeout=45.0) is not None
+
+        q_sparql = urllib.parse.urlencode(
+            {"query": 'PREFIX text: <http://jena.apache.org/text#> SELECT ?s WHERE { ?s text:query "knowledge" }'}
+        )
+        resp = http_request(
+            DEFAULT_HOST,
+            dr_port,
+            "GET",
+            f"/default/query?{q_sparql}",
+            headers={"Accept": "application/sparql-results+json"},
+            auth=RO_USER_AUTH,
+        )
+        assert resp is not None and resp.status == 200
+        assert [r["s"]["value"] for r in resp.json()["results"]["bindings"]] == ["http://example.org/classified/alpha"]
+    finally:
+        teardown_ephemeral(runtime, container=dr_cname, volume=dr_vname)
+        teardown_ephemeral(runtime, container=src_cname, volume=src_vname)
+        teardown_ephemeral(runtime, container=moto_cname)

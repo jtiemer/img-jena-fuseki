@@ -16,6 +16,12 @@ from perfectly_good_fuseki.backup.config import (
     matches_tier_rule,
     resolve_tier,
 )
+from perfectly_good_fuseki.backup.crypto import (
+    ChunkedAeadDecryptor,
+    ChunkedAeadEncryptor,
+    CryptoError,
+    generate_x25519_keypair,
+)
 from perfectly_good_fuseki.backup.engine import (
     BackupResult,
     RestoreError,
@@ -64,6 +70,9 @@ __all__ = [
     "MANIFEST_SCHEMA_VERSION",
     "BackupConfig",
     "BackupConfigError",
+    "ChunkedAeadDecryptor",
+    "ChunkedAeadEncryptor",
+    "CryptoError",
     "BackupEntry",
     "BackupManifest",
     "BackupResult",
@@ -102,6 +111,7 @@ __all__ = [
     "manifest_key_for_payload",
     "matches_tier_rule",
     "generate_s3_lifecycle_policy",
+    "generate_x25519_keypair",
     "plan_prune",
     "prune_backups",
     "resolve_tier",
