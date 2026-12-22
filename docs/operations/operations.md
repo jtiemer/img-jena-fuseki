@@ -19,6 +19,8 @@ By default `pgfuseki` serves plain HTTP (`:3030`) with Apache Shiro HTTP Basic A
 For production HTTPS, PEM or PKCS12/JKS certificates, mutual TLS (`mTLS`), and DMZ reverse-proxy setups (Caddy, NGINX,
 Kubernetes Ingress, Azure AppGW), follow the complete step-by-step walkthrough in
 [TLS/HTTPS, mTLS, and DMZ Reverse-Proxy Deployment Guide](tls-and-proxy.md).
+For dynamic enterprise SSO (Azure Entra ID / AWS Cognito Bearer JWTs, Azure EasyAuth, and proxy-header group-to-role
+RBAC in Apache Shiro `2.2.1`), follow [Enterprise Identity Guide](enterprise-identity.md).
 ## Logging
 
 All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not necessarily indicate distress.

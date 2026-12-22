@@ -31,7 +31,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | **Auth & Security** | Apache Shiro 4-role RBAC (`admin`, `rw_user`, `ro_user`, `backup_user`) | Done | `#64`, `#113`, `#140` |
 | | Salted `PasswordMatcher` (`$shiro1$` / `$shiro2$`) + fail-closed default guard | Done | — |
 | | Native TLS/HTTPS listener (`:8443`, PEM & PKCS12/JKS), optional mTLS, & DMZ proxy `ForwardedRequestCustomizer` | Done | `#18` |
-| | Enterprise SSO (Azure AD / Entra ID via Shiro OIDC/SAML) | Planned | `#29` |
+| | Enterprise SSO (Azure Entra ID / AWS Cognito JWT & EasyAuth/proxy-header RBAC in Shiro 2.2.1) | Done | `#29` |
 | **Observability** | Single-line `ConsoleJson` logging (including JSON-encoded Java exceptions) | Done | — |
 | | Prometheus metrics / external observability integration | Planned | — |
 | **Data Operations** | Backup, restore, & ransomware-safe DR architecture ADR (`docs/architecture/backup-and-dr.md`) | Done | `#139` |
