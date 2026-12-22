@@ -200,3 +200,41 @@ def generate_s3_lifecycle_policy(
         )
 
     return {"Rules": rules}
+
+
+def generate_azure_lifecycle_policy(
+    retention: RetentionConfig,
+    *,
+    container: str = "backups",
+    prefix: str = "",
+) -> dict[str, Any]:
+    """Generate an Azure Storage Blob Management Policy JSON dict from `retention.tiers`.
+
+    Uses `blobIndexMatch` on `tier == <tier.name>` plus container/prefix filter so Azure Storage
+    automatically expires unlocked blobs after their GFS retention window without granting delete
+    permissions to the backup runner.
+    """
+    clean_prefix = validate_prefix(prefix)
+    prefix_match = f"{container}/{clean_prefix}/" if clean_prefix else f"{container}/"
+    rules: list[dict[str, Any]] = []
+    for tier in retention.tiers:
+        expiry_days = tier.retain_days + (1 if tier.lock_mode != "NONE" else 0)
+        rules.append(
+            {
+                "enabled": True,
+                "name": f"pgfuseki-tier-{tier.name}",
+                "type": "Lifecycle",
+                "definition": {
+                    "filters": {
+                        "blobTypes": ["blockBlob"],
+                        "prefixMatch": [prefix_match],
+                        "blobIndexMatch": [{"name": "tier", "op": "==", "value": tier.name}],
+                    },
+                    "actions": {
+                        "baseBlob": {"delete": {"daysAfterModificationGreaterThan": expiry_days}},
+                        "version": {"delete": {"daysAfterCreationGreaterThan": expiry_days}},
+                    },
+                },
+            }
+        )
+    return {"rules": rules}

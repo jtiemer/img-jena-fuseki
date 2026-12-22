@@ -17,14 +17,17 @@ TIER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 STORAGE_CLASS_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*$")
 S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 S3_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+AZURE_CONTAINER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$")
+AZURE_ACCOUNT_RE = re.compile(r"^[a-z0-9]{3,24}$")
 
 VALID_SOURCE_MODES = ("http-stream", "admin-api", "offline-tdb2")
 VALID_COMPRESSIONS = ("zstd", "gzip", "none")
 VALID_ENCRYPTIONS = ("none", "x25519", "aws-kms")
 VALID_LOCK_MODES = ("NONE", "GOVERNANCE", "COMPLIANCE")
-VALID_TARGET_TYPES = ("filesystem", "s3")
+VALID_TARGET_TYPES = ("filesystem", "s3", "azure-blob")
 VALID_S3_ADDRESSING_STYLES = ("auto", "path", "virtual")
 VALID_S3_SSE = ("AES256", "aws:kms")
+VALID_AZURE_ACCESS_TIERS = ("Hot", "Cool", "Cold", "Archive")
 VALID_LOG_FORMATS = ("text", "json")
 
 WEEKDAY_MAP: dict[str, int] = {
@@ -48,9 +51,10 @@ type SourceMode = Literal["http-stream", "admin-api", "offline-tdb2"]
 type CompressionKind = Literal["zstd", "gzip", "none"]
 type EncryptionKind = Literal["none", "x25519", "aws-kms"]
 type LockMode = Literal["NONE", "GOVERNANCE", "COMPLIANCE"]
-type TargetType = Literal["filesystem", "s3"]
+type TargetType = Literal["filesystem", "s3", "azure-blob"]
 type S3AddressingStyle = Literal["auto", "path", "virtual"]
 type S3SseMode = Literal["AES256", "aws:kms"]
+type AzureAccessTier = Literal["Hot", "Cool", "Cold", "Archive"]
 type LogFormat = Literal["text", "json"]
 
 
@@ -542,7 +546,63 @@ class S3TargetConfig:
         _expect_int(self.multipart_chunk_size_mb, "target.multipart_chunk_size_mb", minimum=5, maximum=5120)
 
 
-type TargetConfig = FilesystemTargetConfig | S3TargetConfig
+@dataclass(frozen=True)
+class AzureBlobTargetConfig:
+    """Write-only-safe Azure Blob Storage / ADLS Gen2 backup target configuration."""
+
+    container: str
+    type: Literal["azure-blob"] = "azure-blob"
+    prefix: str = ""
+    account_name: str | None = None
+    account_url: str | None = None
+    account_key: SecretRef | None = None
+    sas_token: SecretRef | None = None
+    connection_string: SecretRef | None = None
+    block_size_mb: int = 4
+    access_tier: AzureAccessTier | None = None
+    encryption_scope: str | None = None
+    verify_tls: bool = True
+    ca_bundle: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.type != "azure-blob":
+            raise BackupConfigError(f"invalid azure-blob target type: {self.type!r}")
+        if not self.container or "--" in self.container or not AZURE_CONTAINER_RE.fullmatch(self.container):
+            raise BackupConfigError(
+                f"invalid target.container {self.container!r}: must be 3-63 lowercase letters, digits, "
+                "or single hyphens"
+            )
+        validate_prefix(self.prefix)
+        if self.account_name is not None and not AZURE_ACCOUNT_RE.fullmatch(self.account_name):
+            raise BackupConfigError(
+                f"invalid target.account_name {self.account_name!r}: must be 3-24 lowercase letters or digits"
+            )
+        if self.account_url is not None and not (
+            self.account_url.startswith("http://") or self.account_url.startswith("https://")
+        ):
+            raise BackupConfigError(
+                f"invalid target.account_url {self.account_url!r}: must start with http:// or https://"
+            )
+        if self.connection_string is None and self.account_name is None and self.account_url is None:
+            raise BackupConfigError(
+                "azure-blob target requires target.account_name, target.account_url, or target.connection_string"
+            )
+        if self.connection_string is not None and (self.account_key is not None or self.sas_token is not None):
+            raise BackupConfigError(
+                "target.connection_string is mutually exclusive with target.account_key and target.sas_token"
+            )
+        if self.account_key is not None and self.sas_token is not None:
+            raise BackupConfigError("target.account_key and target.sas_token are mutually exclusive")
+        _expect_int(self.block_size_mb, "target.block_size_mb", minimum=1, maximum=100)
+        if self.access_tier is not None and self.access_tier not in VALID_AZURE_ACCESS_TIERS:
+            raise BackupConfigError(
+                f"invalid target.access_tier {self.access_tier!r} (expected one of {VALID_AZURE_ACCESS_TIERS})"
+            )
+        if self.encryption_scope is not None and not self.encryption_scope.strip():
+            raise BackupConfigError("target.encryption_scope must not be empty")
+
+
+type TargetConfig = FilesystemTargetConfig | S3TargetConfig | AzureBlobTargetConfig
 
 
 @dataclass(frozen=True)
@@ -651,9 +711,27 @@ def _as_target_type(raw: str) -> TargetType:
         return "filesystem"
     if lowered == "s3":
         return "s3"
+    if lowered == "azure-blob":
+        return "azure-blob"
     raise BackupConfigError(
         f"invalid target.type {raw!r}{suggest_match(lowered, VALID_TARGET_TYPES)} "
         f"(expected one of {VALID_TARGET_TYPES})"
+    )
+
+
+def _as_azure_access_tier(raw: str) -> AzureAccessTier:
+    lowered = raw.strip().lower()
+    if lowered == "hot":
+        return "Hot"
+    if lowered == "cool":
+        return "Cool"
+    if lowered == "cold":
+        return "Cold"
+    if lowered == "archive":
+        return "Archive"
+    raise BackupConfigError(
+        f"invalid target.access_tier {raw!r}{suggest_match(raw.strip(), VALID_AZURE_ACCESS_TIERS)} "
+        f"(expected one of {VALID_AZURE_ACCESS_TIERS})"
     )
 
 
@@ -838,6 +916,59 @@ def _parse_target(raw: Mapping[str, Any]) -> TargetConfig:
             type="filesystem",
             path=Path(str(path_raw)),
             prefix=validate_prefix(str(raw.get("prefix", ""))),
+        )
+
+    if target_type == "azure-blob":
+        allowed_azure = {
+            "type",
+            "container",
+            "prefix",
+            "account_name",
+            "account_url",
+            "account_key",
+            "sas_token",
+            "connection_string",
+            "block_size_mb",
+            "access_tier",
+            "encryption_scope",
+            "verify_tls",
+            "ca_bundle",
+        }
+        _reject_unknown_keys(raw, allowed_azure, "target")
+        raw_container = raw.get("container")
+        if raw_container is None or not str(raw_container).strip():
+            raise BackupConfigError("target.container is required when target.type='azure-blob'")
+        key_ref = (
+            SecretRef.parse(str(raw["account_key"]), allow_direct=False, field_name="target.account_key")
+            if raw.get("account_key") is not None
+            else None
+        )
+        sas_ref = (
+            SecretRef.parse(str(raw["sas_token"]), allow_direct=False, field_name="target.sas_token")
+            if raw.get("sas_token") is not None
+            else None
+        )
+        conn_ref = (
+            SecretRef.parse(str(raw["connection_string"]), allow_direct=False, field_name="target.connection_string")
+            if raw.get("connection_string") is not None
+            else None
+        )
+        return AzureBlobTargetConfig(
+            type="azure-blob",
+            container=str(raw_container).strip(),
+            prefix=validate_prefix(str(raw.get("prefix", ""))),
+            account_name=str(raw["account_name"]).strip() if raw.get("account_name") is not None else None,
+            account_url=str(raw["account_url"]).strip().rstrip("/") if raw.get("account_url") is not None else None,
+            account_key=key_ref,
+            sas_token=sas_ref,
+            connection_string=conn_ref,
+            block_size_mb=_expect_int(raw.get("block_size_mb", 4), "target.block_size_mb", minimum=1, maximum=100),
+            access_tier=_as_azure_access_tier(str(raw["access_tier"])) if raw.get("access_tier") is not None else None,
+            encryption_scope=(
+                str(raw["encryption_scope"]).strip() if raw.get("encryption_scope") is not None else None
+            ),
+            verify_tls=_expect_bool(raw.get("verify_tls", True), "target.verify_tls"),
+            ca_bundle=Path(str(raw["ca_bundle"])) if raw.get("ca_bundle") is not None else None,
         )
 
     allowed_s3 = {
@@ -1044,6 +1175,7 @@ def load_backup_config(
 
     fs_base = target if isinstance(target, FilesystemTargetConfig) else FilesystemTargetConfig(prefix=target.prefix)
     s3_base = target if isinstance(target, S3TargetConfig) else None
+    az_base = target if isinstance(target, AzureBlobTargetConfig) else None
 
     tgt_path = (
         Path(eff_env["PGFUSEKI_BACKUP_TARGET_DIR"]) if eff_env.get("PGFUSEKI_BACKUP_TARGET_DIR") else fs_base.path
@@ -1113,6 +1245,71 @@ def load_backup_config(
         Path(eff_env["PGFUSEKI_BACKUP_S3_CA_BUNDLE"])
         if eff_env.get("PGFUSEKI_BACKUP_S3_CA_BUNDLE")
         else (s3_base.ca_bundle if s3_base else None)
+    )
+
+    az_container = (eff_env.get("PGFUSEKI_BACKUP_AZURE_CONTAINER") or (az_base.container if az_base else "")).strip()
+    az_account_name_raw = (
+        eff_env.get("PGFUSEKI_BACKUP_AZURE_ACCOUNT_NAME")
+        or eff_env.get("AZURE_STORAGE_ACCOUNT")
+        or (az_base.account_name if az_base else None)
+    )
+    az_account_name = az_account_name_raw.strip() if az_account_name_raw else None
+    az_account_url = (
+        eff_env["PGFUSEKI_BACKUP_AZURE_ACCOUNT_URL"].strip().rstrip("/")
+        if eff_env.get("PGFUSEKI_BACKUP_AZURE_ACCOUNT_URL")
+        else (az_base.account_url if az_base else None)
+    )
+    az_account_key = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_AZURE_ACCOUNT_KEY",
+        "PGFUSEKI_BACKUP_AZURE_ACCOUNT_KEY_FILE",
+        az_base.account_key if az_base else None,
+    )
+    if az_account_key is None and eff_env.get("AZURE_STORAGE_KEY", "").strip():
+        az_account_key = SecretRef.parse(
+            eff_env["AZURE_STORAGE_KEY"], allow_direct=True, field_name="AZURE_STORAGE_KEY"
+        )
+    az_sas_token = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_AZURE_SAS_TOKEN",
+        "PGFUSEKI_BACKUP_AZURE_SAS_TOKEN_FILE",
+        az_base.sas_token if az_base else None,
+    )
+    az_conn_str = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_AZURE_CONNECTION_STRING",
+        "PGFUSEKI_BACKUP_AZURE_CONNECTION_STRING_FILE",
+        az_base.connection_string if az_base else None,
+    )
+    az_block_size_mb = (
+        _parse_int_env(
+            eff_env["PGFUSEKI_BACKUP_AZURE_BLOCK_SIZE_MB"],
+            "PGFUSEKI_BACKUP_AZURE_BLOCK_SIZE_MB",
+            minimum=1,
+            maximum=100,
+        )
+        if eff_env.get("PGFUSEKI_BACKUP_AZURE_BLOCK_SIZE_MB")
+        else (az_base.block_size_mb if az_base else 4)
+    )
+    az_access_tier_raw: str | None = (
+        eff_env["PGFUSEKI_BACKUP_AZURE_ACCESS_TIER"]
+        if eff_env.get("PGFUSEKI_BACKUP_AZURE_ACCESS_TIER")
+        else (az_base.access_tier if az_base else None)
+    )
+    az_encryption_scope: str | None = (
+        eff_env["PGFUSEKI_BACKUP_AZURE_ENCRYPTION_SCOPE"].strip()
+        if eff_env.get("PGFUSEKI_BACKUP_AZURE_ENCRYPTION_SCOPE")
+        else (az_base.encryption_scope if az_base else None)
+    )
+    az_verify_tls = (
+        _parse_bool_env(eff_env["PGFUSEKI_BACKUP_AZURE_VERIFY_TLS"], "PGFUSEKI_BACKUP_AZURE_VERIFY_TLS")
+        if "PGFUSEKI_BACKUP_AZURE_VERIFY_TLS" in eff_env and eff_env["PGFUSEKI_BACKUP_AZURE_VERIFY_TLS"].strip()
+        else (az_base.verify_tls if az_base else True)
+    )
+    az_ca_bundle = (
+        Path(eff_env["PGFUSEKI_BACKUP_AZURE_CA_BUNDLE"])
+        if eff_env.get("PGFUSEKI_BACKUP_AZURE_CA_BUNDLE")
+        else (az_base.ca_bundle if az_base else None)
     )
 
     tgt_type_raw: str | None = (
@@ -1219,6 +1416,36 @@ def load_backup_config(
         s3_verify_tls = bool(overrides["s3_verify_tls"])
     if overrides.get("s3_ca_bundle") is not None:
         s3_ca_bundle = Path(str(overrides["s3_ca_bundle"]))
+    if overrides.get("azure_container") is not None:
+        az_container = str(overrides["azure_container"]).strip()
+    if overrides.get("azure_account_name") is not None:
+        az_account_name = str(overrides["azure_account_name"]).strip()
+    if overrides.get("azure_account_url") is not None:
+        az_account_url = str(overrides["azure_account_url"]).strip().rstrip("/")
+    if overrides.get("azure_account_key_ref") is not None:
+        az_account_key = SecretRef.parse(
+            str(overrides["azure_account_key_ref"]), allow_direct=False, field_name="--azure-account-key-ref"
+        )
+    if overrides.get("azure_sas_token_ref") is not None:
+        az_sas_token = SecretRef.parse(
+            str(overrides["azure_sas_token_ref"]), allow_direct=False, field_name="--azure-sas-token-ref"
+        )
+    if overrides.get("azure_connection_string_ref") is not None:
+        az_conn_str = SecretRef.parse(
+            str(overrides["azure_connection_string_ref"]),
+            allow_direct=False,
+            field_name="--azure-connection-string-ref",
+        )
+    if overrides.get("azure_block_size_mb") is not None:
+        az_block_size_mb = int(overrides["azure_block_size_mb"])
+    if overrides.get("azure_access_tier") is not None:
+        az_access_tier_raw = str(overrides["azure_access_tier"])
+    if overrides.get("azure_encryption_scope") is not None:
+        az_encryption_scope = str(overrides["azure_encryption_scope"]).strip()
+    if overrides.get("azure_verify_tls") is not None:
+        az_verify_tls = bool(overrides["azure_verify_tls"])
+    if overrides.get("azure_ca_bundle") is not None:
+        az_ca_bundle = Path(str(overrides["azure_ca_bundle"]))
     if overrides.get("log_format"):
         log_format = str(overrides["log_format"]).lower()
 
@@ -1259,13 +1486,19 @@ def load_backup_config(
         min_keep_per_dataset=retention.min_keep_per_dataset,
         tiers=retention.tiers,
     )
-    eff_target_type = (
-        _as_target_type(tgt_type_raw) if tgt_type_raw is not None else ("s3" if s3_bucket else "filesystem")
-    )
+    if tgt_type_raw is not None:
+        eff_target_type = _as_target_type(tgt_type_raw)
+    elif az_container:
+        eff_target_type = "azure-blob"
+    elif s3_bucket:
+        eff_target_type = "s3"
+    else:
+        eff_target_type = "filesystem"
+
     final_target: TargetConfig
     if eff_target_type == "filesystem":
         final_target = FilesystemTargetConfig(type="filesystem", path=tgt_path, prefix=tgt_prefix)
-    else:
+    elif eff_target_type == "s3":
         if not s3_bucket:
             raise BackupConfigError("target.bucket is required when target.type='s3'")
         final_target = S3TargetConfig(
@@ -1283,6 +1516,24 @@ def load_backup_config(
             multipart_chunk_size_mb=s3_chunk_mb,
             verify_tls=s3_verify_tls,
             ca_bundle=s3_ca_bundle,
+        )
+    else:
+        if not az_container:
+            raise BackupConfigError("target.container is required when target.type='azure-blob'")
+        final_target = AzureBlobTargetConfig(
+            type="azure-blob",
+            container=az_container,
+            prefix=tgt_prefix,
+            account_name=az_account_name,
+            account_url=az_account_url,
+            account_key=az_account_key,
+            sas_token=az_sas_token,
+            connection_string=az_conn_str,
+            block_size_mb=az_block_size_mb,
+            access_tier=_as_azure_access_tier(az_access_tier_raw) if az_access_tier_raw is not None else None,
+            encryption_scope=az_encryption_scope,
+            verify_tls=az_verify_tls,
+            ca_bundle=az_ca_bundle,
         )
     return BackupConfig(
         source=final_source,

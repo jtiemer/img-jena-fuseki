@@ -1,6 +1,8 @@
 """Modular streaming backup, verification, and atomic cold/live restore engine for `pgfuseki`."""
 
+from perfectly_good_fuseki.backup.azure_target import AzureBlobBackupTarget
 from perfectly_good_fuseki.backup.config import (
+    AzureBlobTargetConfig,
     BackupConfig,
     BackupConfigError,
     FilesystemTargetConfig,
@@ -51,6 +53,7 @@ from perfectly_good_fuseki.backup.retention import (
     PrunableTarget,
     PruneDecision,
     PruneResult,
+    generate_azure_lifecycle_policy,
     generate_s3_lifecycle_policy,
     plan_prune,
     prune_backups,
@@ -68,6 +71,8 @@ from perfectly_good_fuseki.backup.targets import (
 
 __all__ = [
     "MANIFEST_SCHEMA_VERSION",
+    "AzureBlobBackupTarget",
+    "AzureBlobTargetConfig",
     "BackupConfig",
     "BackupConfigError",
     "ChunkedAeadDecryptor",
@@ -110,6 +115,7 @@ __all__ = [
     "load_backup_config",
     "manifest_key_for_payload",
     "matches_tier_rule",
+    "generate_azure_lifecycle_policy",
     "generate_s3_lifecycle_policy",
     "generate_x25519_keypair",
     "plan_prune",

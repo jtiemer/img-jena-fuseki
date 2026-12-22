@@ -277,7 +277,9 @@ def run_backup(
     dry_run: bool = False,
 ) -> list[BackupResult]:
     """Execute a streaming backup for one or more datasets and write verified JSON manifests."""
-    eff_target = target if target is not None else create_target(cfg.target)
+    eff_target: BackupTarget | None = target if target is not None else (None if dry_run else create_target(cfg.target))
+    eff_target_type = eff_target.target_type if eff_target is not None else cfg.target.type
+    eff_target_prefix = eff_target.prefix if eff_target is not None else cfg.target.prefix
     eff_tier = explicit_tier if explicit_tier is not None else (os.environ.get("PGFUSEKI_BACKUP_TIER") or None)
     raw_host = cfg.source.source_host or socket.gethostname() or "unknown"
     eff_host = sanitize_source_host(raw_host)
@@ -303,7 +305,7 @@ def run_backup(
             rpo_created_at,
             tier.name,
             cfg.pipeline.compression,
-            prefix=eff_target.prefix,
+            prefix=eff_target_prefix,
             encryption=cfg.pipeline.encryption,
             source_host=eff_host,
         )
@@ -354,7 +356,7 @@ def run_backup(
                     payload_key=payload_key,
                     manifest_key=manifest_key,
                     manifest=manifest,
-                    target_type=eff_target.target_type,
+                    target_type=eff_target_type,
                     dry_run=True,
                 )
             )
@@ -395,6 +397,8 @@ def run_backup(
             lock_mode=tier.lock_mode,
             storage_class=tier.storage_class,
         )
+        if eff_target is None:
+            raise TargetError("backup target was not initialized")
         eff_target.put_stream(payload_key, encoder.encode(source_chunks), payload_meta)
         stats = encoder.stats
         ds_completed_at = (now or datetime.now(UTC)).astimezone(UTC)

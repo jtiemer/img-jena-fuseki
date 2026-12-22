@@ -11,6 +11,8 @@ from packaging.version import InvalidVersion, Version
 
 DEFAULT_MOTO_VERSION = "5.2.7"
 MIN_MOTO_VERSION = "5.0.0"
+DEFAULT_AZURITE_VERSION = "3.38.0"
+MIN_AZURITE_VERSION = "3.30.0"
 MIN_BOTOCORE_SPEC = "botocore>=1.36"
 
 
@@ -48,7 +50,8 @@ def _collect_required_specs(pyproject_path: Path) -> list[Requirement]:
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     raw_specs: list[str] = []
     raw_specs.extend(data.get("dependency-groups", {}).get("dev", ()))
-    raw_specs.extend(data.get("project", {}).get("optional-dependencies", {}).get("s3", ()))
+    for extra_pkgs in data.get("project", {}).get("optional-dependencies", {}).values():
+        raw_specs.extend(extra_pkgs)
 
     seen: dict[str, Requirement] = {}
     for spec in raw_specs:
@@ -166,5 +169,52 @@ def check_moto_version_warning(
         return (
             f"Local Moto image version {detected_version} is older than pinned {pinned_version}; "
             f"consider pulling docker.io/motoserver/moto:{pinned_version}."
+        )
+    return None
+
+
+def resolve_azurite_image_ref(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return `(image_ref, pinned_version)` for the Azurite Azure Blob integration test container."""
+    eff_env = os.environ if env is None else env
+    ci_tools = parse_ci_tools_env(repo_root / "ci-tools.env")
+    pinned = ci_tools.get("AZURITE_VERSION", DEFAULT_AZURITE_VERSION)
+    override = eff_env.get("PGFUSEKI_AZURITE_IMAGE", "").strip()
+    if override:
+        return override, pinned
+    return f"mcr.microsoft.com/azure-storage/azurite:{pinned}", pinned
+
+
+def check_azurite_version_warning(
+    detected_version: str | None,
+    *,
+    pinned_version: str,
+    min_version: str = MIN_AZURITE_VERSION,
+) -> str | None:
+    """Warn if a locally cached Azurite container image is below minimum or behind the pinned version."""
+    if not detected_version:
+        return (
+            f"Could not determine Azurite version inside local container image (pinned: {pinned_version}); "
+            "Azure Blob integration tests may behave unexpectedly."
+        )
+    try:
+        inst_ver = Version(detected_version.strip())
+        min_ver = Version(min_version)
+        pin_ver = Version(pinned_version)
+    except InvalidVersion:
+        return f"Unparseable local Azurite version {detected_version!r} (pinned: {pinned_version})."
+
+    if inst_ver.release < min_ver.release:
+        return (
+            f"Local Azurite image version {detected_version} is below minimum supported {min_version} "
+            f"(pinned: {pinned_version}); pull mcr.microsoft.com/azure-storage/azurite:{pinned_version}."
+        )
+    if inst_ver.release < pin_ver.release:
+        return (
+            f"Local Azurite image version {detected_version} is older than pinned {pinned_version}; "
+            f"consider pulling mcr.microsoft.com/azure-storage/azurite:{pinned_version}."
         )
     return None
