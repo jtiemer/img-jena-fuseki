@@ -123,6 +123,7 @@ ENV FUSEKI_ROOT=/fuseki \
     FUSEKI_HOME=/fuseki/app \
     FUSEKI_CONFIG_DIR=/fuseki/config \
     FUSEKI_DATA=/fuseki/data \
+    FUSEKI_BACKUPS=/fuseki/data/backups \
     FUSEKI_RUN=/fuseki/run \
     DATASET_NAME=default \
     JVM_ARGS="-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0" \

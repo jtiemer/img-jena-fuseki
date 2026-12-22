@@ -30,11 +30,11 @@ def test_shiro1_sha256_hash_roundtrip_and_shipped_defaults() -> None:
         if line.startswith("["):
             in_users = line == "[users]"
             continue
-        if in_users and line.startswith(("admin =", "rw_user =", "ro_user =")):
+        if in_users and line.startswith(("admin =", "rw_user =", "ro_user =", "backup_user =")):
             encoded = line.split("=", 1)[1].split(",", 1)[0].strip()
             assert auth.verify_shiro1_sha256_hash("change-me", encoded)
             checked += 1
-    assert checked == 3
+    assert checked == 4
 
 
 def test_format_shiro_user_entry() -> None:

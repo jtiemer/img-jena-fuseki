@@ -59,7 +59,7 @@ Exposed on port `3030`:
 | `/<dataset>/query` | Basic Auth (`admin`, `rw_user`, `ro_user`) | SPARQL 1.1 Query |
 | `/<dataset>/update` | Basic Auth (`admin`, `rw_user`) | SPARQL 1.1 Update |
 | `/<dataset>/shacl` | Basic Auth (`admin`, `rw_user`, `ro_user`) | SHACL Validation |
-| `/<dataset>/get` | Basic Auth (`admin`, `rw_user`, `ro_user`) | Graph Store Protocol (read-only) |
+| `/<dataset>/get` | Basic Auth (`admin`, `rw_user`, `ro_user`, `backup_user`) | Graph Store Protocol (read-only / MVCC N-Quads export) |
 | `/<dataset>/data` | Basic Auth (`admin`, `rw_user`) | Graph Store Protocol (read/write) |
 | `/$/ping` | None | Health check (returns ISO 8601 timestamp; confirms vital signs) |
 | `/$/server` | Basic Auth (`admin`) | Server status and dataset metadata (`/$/**` restricted to `admin`) |
@@ -70,6 +70,7 @@ Exposed on port `3030`:
 |---|---|---|
 | `FUSEKI_CONFIG_DIR` | `/fuseki/config` | Directory containing `config.ttl`, `shiro.ini`, `log4j2.xml` |
 | `FUSEKI_DATA` | `/fuseki/data` | Persistent database directory |
+| `FUSEKI_BACKUPS` | `/fuseki/data/backups` | Persistent directory symlinked to `$FUSEKI_BASE/backups` for `/$/backup/{dataset}` (avoids `tmpfs` OOM; mountable as a dedicated backup volume) |
 | `FUSEKI_RUN` | `/fuseki/run` | Transient runtime state directory |
 | `DATASET_NAME` | `default` | Dataset endpoint & storage directory name (strictly `^[A-Za-z0-9][A-Za-z0-9_-]*$`; rendered into `$FUSEKI_RUN/config.ttl` for `--read-only` compatibility) |
 | `FUSEKI_HOME` | `/fuseki/app` | Fuseki binaries directory |

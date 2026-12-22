@@ -56,8 +56,9 @@ restore tooling is tracked in issues `#31` and `#32`.
 | Path | Access |
 |---|---|
 | `/$/ping` | Anonymous |
-| `/$/**` (including `/$/server`, `/$/datasets`, `/$/stats`) | HTTP Basic Auth (`admin` role) |
-| `/*/query`, `/*/get`, `/*/shacl` | HTTP Basic Auth (`read`, `write`, or `admin` role) |
+| `/$/**` (including `/$/server`, `/$/datasets`, `/$/stats`, `/$/backup/*`) | HTTP Basic Auth (`admin` role) |
+| `/*/query`, `/*/shacl` | HTTP Basic Auth (`read`, `write`, or `admin` role) |
+| `/*/get` | HTTP Basic Auth (`backup`, `read`, `write`, or `admin` role) |
 | `/*/update`, `/*/data` | HTTP Basic Auth (`write` or `admin` role) |
 | `/**` | HTTP Basic Auth (`admin` role) |
 
@@ -68,6 +69,7 @@ Default users:
 | `admin` | `change-me` | Full access (`*`: server admin + dataset read/write) |
 | `rw_user` | `change-me` | Dataset read/write (`sparql:query`, `sparql:update`, `gsp:read`, `gsp:write`, `shacl:validate`) |
 | `ro_user` | `change-me` | Dataset read-only (`sparql:query`, `gsp:read`, `shacl:validate`) |
+| `backup_user` | `change-me` | Dedicated backup export (`gsp:read` on `/*/get` only) |
 
 **Fail-closed startup guard**: the container refuses to start if `shiro.ini` still contains the shipped development
 hashes (`change-me`). For local development only, opt in explicitly with `-e ALLOW_DEFAULT_CREDENTIALS=true`.

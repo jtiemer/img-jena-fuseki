@@ -28,14 +28,15 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Bundled Apache Jena CLI tools (`tdb2.*`) + lock-safe dev CLI wrappers | Done | — |
 | | Custom Lucene analyzers, predicate mappings & dataset scaffolding | Planned | — |
 | | Graph-level / triple-level access control evaluation | Exploratory | `#30` |
-| **Auth & Security** | Apache Shiro 3-role RBAC (`admin`, `rw_user`, `ro_user`) | Done | `#64`, `#113` |
+| **Auth & Security** | Apache Shiro 4-role RBAC (`admin`, `rw_user`, `ro_user`, `backup_user`) | Done | `#64`, `#113`, `#140` |
 | | Salted `PasswordMatcher` (`$shiro1$` / `$shiro2$`) + fail-closed default guard | Done | — |
 | | Native TLS/HTTPS listener in Fuseki entrypoint | Next | `#18` |
 | | Enterprise SSO (Azure AD / Entra ID via Shiro OIDC/SAML) | Planned | `#29` |
 | **Observability** | Single-line `ConsoleJson` logging (including JSON-encoded Java exceptions) | Done | — |
 | | Prometheus metrics / external observability integration | Planned | — |
 | **Data Operations** | Backup, restore, & ransomware-safe DR architecture ADR (`docs/architecture/backup-and-dr.md`) | Done | `#139` |
-| | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & core streaming `zstd` backup/restore engine | Next | `#140`, `#141` |
+| | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & dedicated `backup_user` role | Done | `#140` |
+| | Core streaming `zstd` backup/restore engine, manifests, & `filesystem` target | Next | `#141` |
 | | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Next | `#142` |
 | | Non-WORM retention pruning, S3 Lifecycle templates, & client-side AEAD encryption | Planned | `#33`, `#143` |
 | | Azure Blob / ADLS Gen2 target adapter + Azurite CI DR drill | Planned | `#34` |

@@ -35,7 +35,7 @@ The image ships with:
     * SPARQL 1.1 Query: `/default/query` (`admin`, `rw_user`, `ro_user`)
     * SPARQL 1.1 Update: `/default/update` (`admin`, `rw_user`)
     * SHACL Validation: `/default/shacl` (`admin`, `rw_user`, `ro_user`)
-    * Graph Store Protocol (read-only): `/default/get` (`admin`, `rw_user`, `ro_user`)
+    * Graph Store Protocol (read-only / MVCC N-Quads export): `/default/get` (`admin`, `rw_user`, `ro_user`, `backup_user`)
     * Graph Store Protocol (read/write): `/default/data` (`admin`, `rw_user`)
     * Health Check: `/$/ping` (unauthenticated; confirms it has not ceased to be)
     * Server Info & Admin: `/$/server`, `/$/**` (`admin` only)
@@ -44,6 +44,7 @@ The image ships with:
     * `admin` / `change-me` (unrestricted: server admin + dataset read/write)
     * `rw_user` / `change-me` (dataset read/write: query, update, GSP read/write, SHACL; no `/$/**` admin access)
     * `ro_user` / `change-me` (dataset read-only: query, GSP read, SHACL validation)
+    * `backup_user` / `change-me` (dedicated backup role: strictly `GET /*/get` MVCC N-Quads export; denied on query, update, GSP write, SHACL, and admin)
 * Console and structured JSON logging via log4j2 (`Console` plain text and `ConsoleJson` single-line JSON)
 * Security defaults:
     * Read-only root filesystem (`--read-only`)
