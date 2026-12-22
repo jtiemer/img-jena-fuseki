@@ -23,7 +23,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Hardened non-root runtime (`UID/GID 10001:10001`, `--read-only`, `tmpfs`) | Done | — |
 | | Container-aware JVM memory defaults, `HEALTHCHECK`, OCI labels, digest pinning | Done | `#71` |
 | | Safe `DATASET_NAME` runtime expansion in `entrypoint.sh` (`--read-only` compatible) | Done | `#27` |
-| | `jlink`/`jdeps` flag modernization (`--compress=zip-6`, `--multi-release`, prune `java.desktop`) | Planned | `#72` |
+| | `jlink`/`jdeps` flag modernization (`--compress=zip-6`, dynamic `--multi-release`, drop redundant hardcoded modules) | Done | `#72` |
 | **RDF & Search** | TDB2 persistence + Lucene fulltext (`text`, `text_long`) + SHACL + GSP (`/get`, `/data`) | Done | — |
 | | Bundled Apache Jena CLI tools (`tdb2.*`) + lock-safe dev CLI wrappers | Done | — |
 | | Custom Lucene analyzers, predicate mappings & dataset scaffolding | Planned | — |
@@ -54,16 +54,14 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 
 ### Next (Active Focus)
 
-1. **`jlink` / `jdeps` Flag Modernization (`#72`)**
-   - Clean up legacy `--compress=2` / `--multi-release` flags and prune unnecessary JDK modules where safe.
-2. **Transaction-Safe Backup & Restore (`#31`, `#32`)**
+1. **Transaction-Safe Backup & Restore (`#31`, `#32`)**
    - Build a clean, from-scratch transactional backup/restore flow using Fuseki's Admin API (`POST /$/backup/default`)
      or offline `tdb2.tdbbackup` against named volumes, with atomic clean-directory swap and Lucene index rebuild.
-3. **Production Deployment Templates & Automated Rollouts (`#91`)**
+2. **Production Deployment Templates & Automated Rollouts (`#91`)**
    - Build on the parameterized multi-arch registry publish pipeline (`#126`) by shipping adaptable deployment
      templates (Compose / Podman Quadlet / Kubernetes StatefulSet) with scheduled update checks and configurable
      rollout strategies.
-4. **TLS/HTTPS Transport (`#18`)**
+3. **TLS/HTTPS Transport (`#18`)**
    - Support native TLS termination inside Fuseki (or documented reverse-proxy patterns) as a prerequisite for
      enterprise SSO (`#29`).
 
