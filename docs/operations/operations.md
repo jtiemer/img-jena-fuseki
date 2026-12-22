@@ -36,18 +36,55 @@ docker volume inspect fuseki-dev-data
 
 ## Backup & Restore
 
-### Transaction-safe backup (CLI tools)
+Full architecture details live in [Backup & DR Architecture](../architecture/backup-and-dr.md). The external Python
+backup/restore engine (`pgfuseki data backup|list|verify|restore`, also runnable standalone via
+`python -m perfectly_good_fuseki.backup`) keeps cloud SDKs and credentials outside the `pgfuseki` container image.
 
-The container bundles `tdb2.tdbbackup`. Stop the server first (TDB2 forbids concurrent JVM access):
+### Streaming Backup (`http-stream` default)
+
+Streams an MVCC-consistent N-Quads snapshot (default graph + all named graphs, zero write freeze, zero `tmpfs` usage)
+from `GET /{dataset}/get` using the dedicated least-privilege `backup_user` (`backup = gsp:read`), compresses in-flight
+with Python 3.14 stdlib `compression.zstd`, computes dual SHA-256 digests (`plaintext_sha256` & `payload_sha256`), and
+writes both the payload and a `schema_version: 1` JSON manifest atomically:
 
 ```bash
-uv run pgfuseki dev stop
-docker run --rm --entrypoint tdb2.tdbbackup -v fuseki-dev-data:/fuseki/data pgfuseki:<tag> \
-  --loc=/fuseki/data/default
+export PGFUSEKI_BACKUP_PASSWORD="your-backup-user-password"
+pgfuseki data backup --url http://127.0.0.1:3030 --dataset default --target-dir ./backups
+pgfuseki data list --target-dir ./backups
+pgfuseki data verify --target-dir ./backups --dataset default
 ```
 
-This generates a `.nq.gz` dump file inside `/fuseki/data/default/backups/`. Automated transaction-safe backup and
-restore tooling is tracked in issues `#31` and `#32`.
+Alternative source modes:
+- `--source admin-api`: triggers `POST /$/backup/{dataset}` (writes to persistent `FUSEKI_BACKUPS` via symlink), polls
+  `GET /$/tasks/{taskId}`, and re-streams into the uniform `zstd` + dual SHA-256 manifest pipeline.
+- `--source offline-tdb2`: streams N-Quads offline via `tdb2.tdbdump --loc=/fuseki/data/<dataset> --stream=nquads`
+  against a stopped container's volume.
+- `--all-datasets`: discovers all active datasets via `GET /$/datasets` (requires `admin` credentials).
+
+Configuration precedence is **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file (`--config`)**. Config
+files reject plaintext passwords (use `env://VAR` or `file:///path` secret references) and unknown keys fail closed.
+Unified GFS retention schedules (`retention.tiers`: `yearly` / `monthly` / `weekly` / `daily` with `match`,
+`retain_days`, `keep_count`, `lock_mode`, `storage_class`) resolve automatically in `retention.timezone` or can be
+overridden with `--tier <name>` / `PGFUSEKI_BACKUP_TIER`.
+
+### Atomic Cold Restore (Default & Recommended)
+
+Verifies both `payload_sha256` and `plaintext_sha256` before touching live data, bulk-loads into a clean staging
+directory via `tdb2.tdbloader`, rebuilds the Apache Lucene fulltext index via `jena.textindexer`, and atomically swaps
+the dataset and Lucene index directories (with rollback on failure):
+
+```bash
+pgfuseki data restore --mode cold --target-dir ./backups --dataset default \
+  --volume fuseki-dev-data --container fuseki-dev --image pgfuseki:<tag>
+# Or against the local dev container directly:
+pgfuseki data restore --mode cold --target-dir ./backups --dev
+```
+
+### Opt-In Live Restore (`--mode live`)
+
+Streams verified N-Quads via `PUT /{dataset}/data` (`rw_user` or `admin`). Because Jena's `TextDataset` does **not**
+clear or deduplicate Lucene documents on bulk `PUT`, `--mode live` fails closed unless `--allow-stale-lucene` is passed
+explicitly (run offline `jena.textindexer` afterward if Lucene is enabled).
 
 ## Authentication & Authorization
 

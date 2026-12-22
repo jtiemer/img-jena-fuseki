@@ -36,7 +36,7 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Prometheus metrics / external observability integration | Planned | — |
 | **Data Operations** | Backup, restore, & ransomware-safe DR architecture ADR (`docs/architecture/backup-and-dr.md`) | Done | `#139` |
 | | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & dedicated `backup_user` role | Done | `#140` |
-| | Core streaming `zstd` backup/restore engine, manifests, & `filesystem` target | Next | `#141` |
+| | Core streaming `zstd` backup/restore engine, manifests, & `filesystem` target | Done | `#141` |
 | | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Next | `#142` |
 | | Non-WORM retention pruning, S3 Lifecycle templates, & client-side AEAD encryption | Planned | `#33`, `#143` |
 | | Azure Blob / ADLS Gen2 target adapter + Azurite CI DR drill | Planned | `#34` |

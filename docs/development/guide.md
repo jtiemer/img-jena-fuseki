@@ -16,7 +16,7 @@ Guidelines for developing and contributing to this repository.
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
-| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_image.py`, `test_dev_cli.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
+| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_backup_core.py`, `test_image.py`, `test_dev_cli.py`, `test_jena.py`, `test_ephemeral.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
 | `docs/` | Architecture overview, development guide, operations guide, runbook, roadmap |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
@@ -40,6 +40,9 @@ pgf image build
 pgf dev create
 pgf dev status --json
 pgf data compact
+pgf data backup --target-dir ./backups --dev
+pgf data verify --target-dir ./backups --dataset default
+pgf data restore --mode cold --target-dir ./backups --dev
 ```
 
 ## Build & Prune Image
@@ -92,6 +95,10 @@ Configuration: `.env.build` sets optional one-off `FUSEKI_VERSION` and `IMAGE_NA
 - `TIME_WAIT`-aware port resolution and `/$/ping` health-gate polling; supports `--dry-run` and `status --json`.
 - Offline TDB2 wrappers (`uv run pgfuseki data query|load|compact`) automatically stop a running dev container before
   invoking `--entrypoint tdb2.*` and restart it afterward so TDB2's exclusive JVM lock is respected.
+- Streaming backup & restore commands (`uv run pgfuseki data backup|list|verify|restore`, or standalone
+  `python -m perfectly_good_fuseki.backup`) stream MVCC N-Quads via `GET /{dataset}/get` (plus `admin-api` and
+  `offline-tdb2`), compress in-flight with Python 3.14 `compression.zstd`, write dual SHA-256 JSON manifests, and
+  perform atomic `--mode cold` (`tdb2.tdbloader` + `jena.textindexer`) or opt-in `--mode live` restores.
 
 Configuration: `.env.run` sets `CONTAINER_NAME`, `FUSEKI_PORT`, `FUSEKI_CONFIG_VOLUME`, `REQUIRE_LUCENE`,
 `ALLOW_DEFAULT_CREDENTIALS`, and `FUSEKI_ENDPOINT_HEALTH`.
