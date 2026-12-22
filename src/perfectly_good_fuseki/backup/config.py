@@ -15,12 +15,16 @@ from perfectly_good_fuseki.common import suggest_match
 DATASET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 TIER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 STORAGE_CLASS_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*$")
+S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+S3_REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 VALID_SOURCE_MODES = ("http-stream", "admin-api", "offline-tdb2")
 VALID_COMPRESSIONS = ("zstd", "gzip", "none")
 VALID_ENCRYPTIONS = ("none",)
 VALID_LOCK_MODES = ("NONE", "GOVERNANCE", "COMPLIANCE")
-VALID_TARGET_TYPES = ("filesystem",)
+VALID_TARGET_TYPES = ("filesystem", "s3")
+VALID_S3_ADDRESSING_STYLES = ("auto", "path", "virtual")
+VALID_S3_SSE = ("AES256", "aws:kms")
 VALID_LOG_FORMATS = ("text", "json")
 
 WEEKDAY_MAP: dict[str, int] = {
@@ -44,7 +48,9 @@ type SourceMode = Literal["http-stream", "admin-api", "offline-tdb2"]
 type CompressionKind = Literal["zstd", "gzip", "none"]
 type EncryptionKind = Literal["none"]
 type LockMode = Literal["NONE", "GOVERNANCE", "COMPLIANCE"]
-type TargetType = Literal["filesystem"]
+type TargetType = Literal["filesystem", "s3"]
+type S3AddressingStyle = Literal["auto", "path", "virtual"]
+type S3SseMode = Literal["AES256", "aws:kms"]
 type LogFormat = Literal["text", "json"]
 
 
@@ -453,7 +459,62 @@ class FilesystemTargetConfig:
         validate_prefix(self.prefix)
 
 
-type TargetConfig = FilesystemTargetConfig
+@dataclass(frozen=True)
+class S3TargetConfig:
+    """Write-only-safe AWS S3 (and S3-compatible) backup target configuration."""
+
+    bucket: str
+    type: Literal["s3"] = "s3"
+    region: str = "us-east-1"
+    prefix: str = ""
+    endpoint_url: str | None = None
+    addressing_style: S3AddressingStyle = "auto"
+    sse: S3SseMode | None = None
+    kms_key_id: str | None = None
+    access_key_id: SecretRef | None = None
+    secret_access_key: SecretRef | None = None
+    session_token: SecretRef | None = None
+    multipart_chunk_size_mb: int = 8
+    verify_tls: bool = True
+    ca_bundle: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.type != "s3":
+            raise BackupConfigError(f"invalid s3 target type: {self.type!r}")
+        if not self.bucket or ".." in self.bucket or not S3_BUCKET_RE.fullmatch(self.bucket):
+            raise BackupConfigError(
+                f"invalid target.bucket {self.bucket!r}: must be 3-63 lowercase letters, digits, '.', or '-' "
+                "without consecutive dots"
+            )
+        if not self.region or not S3_REGION_RE.fullmatch(self.region):
+            raise BackupConfigError(f"invalid target.region {self.region!r}: must match {S3_REGION_RE.pattern}")
+        validate_prefix(self.prefix)
+        if self.endpoint_url is not None and not (
+            self.endpoint_url.startswith("http://") or self.endpoint_url.startswith("https://")
+        ):
+            raise BackupConfigError(
+                f"invalid target.endpoint_url {self.endpoint_url!r}: must start with http:// or https://"
+            )
+        if self.addressing_style not in VALID_S3_ADDRESSING_STYLES:
+            raise BackupConfigError(
+                f"invalid target.addressing_style {self.addressing_style!r} "
+                f"(expected one of {VALID_S3_ADDRESSING_STYLES})"
+            )
+        if self.sse is not None and self.sse not in VALID_S3_SSE:
+            raise BackupConfigError(f"invalid target.sse {self.sse!r} (expected one of {VALID_S3_SSE})")
+        if self.kms_key_id is not None:
+            if not self.kms_key_id.strip():
+                raise BackupConfigError("target.kms_key_id must not be empty")
+            if self.sse != "aws:kms":
+                raise BackupConfigError("target.kms_key_id requires target.sse='aws:kms'")
+        if (self.access_key_id is None) != (self.secret_access_key is None):
+            raise BackupConfigError("target.access_key_id and target.secret_access_key must be set together")
+        if self.session_token is not None and self.access_key_id is None:
+            raise BackupConfigError("target.session_token requires target.access_key_id and target.secret_access_key")
+        _expect_int(self.multipart_chunk_size_mb, "target.multipart_chunk_size_mb", minimum=5, maximum=5120)
+
+
+type TargetConfig = FilesystemTargetConfig | S3TargetConfig
 
 
 @dataclass(frozen=True)
@@ -550,6 +611,41 @@ def _as_log_format(raw: str) -> LogFormat:
     if lowered == "json":
         return "json"
     raise BackupConfigError(f"invalid log_format {raw!r} (expected one of {VALID_LOG_FORMATS})")
+
+
+def _as_target_type(raw: str) -> TargetType:
+    lowered = raw.strip().lower()
+    if lowered == "filesystem":
+        return "filesystem"
+    if lowered == "s3":
+        return "s3"
+    raise BackupConfigError(
+        f"invalid target.type {raw!r}{suggest_match(lowered, VALID_TARGET_TYPES)} "
+        f"(expected one of {VALID_TARGET_TYPES})"
+    )
+
+
+def _as_s3_addressing_style(raw: str) -> S3AddressingStyle:
+    lowered = raw.strip().lower()
+    if lowered == "auto":
+        return "auto"
+    if lowered == "path":
+        return "path"
+    if lowered == "virtual":
+        return "virtual"
+    raise BackupConfigError(
+        f"invalid target.addressing_style {raw!r}{suggest_match(lowered, VALID_S3_ADDRESSING_STYLES)} "
+        f"(expected one of {VALID_S3_ADDRESSING_STYLES})"
+    )
+
+
+def _as_s3_sse(raw: str) -> S3SseMode:
+    cleaned = raw.strip()
+    if cleaned.upper() == "AES256":
+        return "AES256"
+    if cleaned.lower() == "aws:kms":
+        return "aws:kms"
+    raise BackupConfigError(f"invalid target.sse {raw!r} (expected one of {VALID_S3_SSE})")
 
 
 def _parse_retention(raw: Mapping[str, Any]) -> RetentionConfig:
@@ -662,18 +758,71 @@ def _parse_pipeline(raw: Mapping[str, Any]) -> PipelineConfig:
 
 
 def _parse_target(raw: Mapping[str, Any]) -> TargetConfig:
-    target_type = str(raw.get("type", "filesystem")).lower()
-    if target_type not in VALID_TARGET_TYPES:
-        raise BackupConfigError(
-            f"invalid target.type {target_type!r}{suggest_match(target_type, VALID_TARGET_TYPES)} "
-            f"(expected one of {VALID_TARGET_TYPES})"
+    target_type = _as_target_type(str(raw.get("type", "filesystem")))
+    if target_type == "filesystem":
+        _reject_unknown_keys(raw, {"type", "path", "prefix"}, "target")
+        path_raw = raw.get("path", "./backups")
+        return FilesystemTargetConfig(
+            type="filesystem",
+            path=Path(str(path_raw)),
+            prefix=validate_prefix(str(raw.get("prefix", ""))),
         )
-    _reject_unknown_keys(raw, {"type", "path", "prefix"}, "target")
-    path_raw = raw.get("path", "./backups")
-    return FilesystemTargetConfig(
-        type="filesystem",
-        path=Path(str(path_raw)),
+
+    allowed_s3 = {
+        "type",
+        "bucket",
+        "region",
+        "prefix",
+        "endpoint_url",
+        "addressing_style",
+        "sse",
+        "kms_key_id",
+        "access_key_id",
+        "secret_access_key",
+        "session_token",
+        "multipart_chunk_size_mb",
+        "verify_tls",
+        "ca_bundle",
+    }
+    _reject_unknown_keys(raw, allowed_s3, "target")
+    raw_bucket = raw.get("bucket")
+    if raw_bucket is None or not str(raw_bucket).strip():
+        raise BackupConfigError("target.bucket is required when target.type='s3'")
+    endpoint_raw = raw.get("endpoint_url")
+    sse_raw = raw.get("sse")
+    kms_raw = raw.get("kms_key_id")
+    ak_ref = (
+        SecretRef.parse(str(raw["access_key_id"]), allow_direct=False, field_name="target.access_key_id")
+        if raw.get("access_key_id") is not None
+        else None
+    )
+    sk_ref = (
+        SecretRef.parse(str(raw["secret_access_key"]), allow_direct=False, field_name="target.secret_access_key")
+        if raw.get("secret_access_key") is not None
+        else None
+    )
+    st_ref = (
+        SecretRef.parse(str(raw["session_token"]), allow_direct=False, field_name="target.session_token")
+        if raw.get("session_token") is not None
+        else None
+    )
+    return S3TargetConfig(
+        type="s3",
+        bucket=str(raw_bucket).strip(),
+        region=str(raw.get("region", "us-east-1")).strip(),
         prefix=validate_prefix(str(raw.get("prefix", ""))),
+        endpoint_url=str(endpoint_raw).strip().rstrip("/") if endpoint_raw is not None else None,
+        addressing_style=_as_s3_addressing_style(str(raw.get("addressing_style", "auto"))),
+        sse=_as_s3_sse(str(sse_raw)) if sse_raw is not None else None,
+        kms_key_id=str(kms_raw).strip() if kms_raw is not None else None,
+        access_key_id=ak_ref,
+        secret_access_key=sk_ref,
+        session_token=st_ref,
+        multipart_chunk_size_mb=_expect_int(
+            raw.get("multipart_chunk_size_mb", 8), "target.multipart_chunk_size_mb", minimum=5, maximum=5120
+        ),
+        verify_tls=_expect_bool(raw.get("verify_tls", True), "target.verify_tls"),
+        ca_bundle=Path(str(raw["ca_bundle"])) if raw.get("ca_bundle") is not None else None,
     )
 
 
@@ -716,7 +865,9 @@ def load_backup_config(
     source = _parse_source(_expect_mapping(raw_doc.get("source", {}), "source"))
     pipeline = _parse_pipeline(_expect_mapping(raw_doc.get("pipeline", {}), "pipeline"))
     retention = _parse_retention(_expect_mapping(raw_doc.get("retention", {}), "retention"))
-    target = _parse_target(_expect_mapping(raw_doc.get("target", {}), "target"))
+    raw_target_section = _expect_mapping(raw_doc.get("target", {}), "target")
+    has_file_target_type = "type" in raw_target_section
+    target = _parse_target(raw_target_section)
     log_format: str = str(raw_doc.get("log_format", "text")).lower()
 
     # 2. Environment layer (`PGFUSEKI_BACKUP_*`)
@@ -776,13 +927,84 @@ def load_backup_config(
         else pipeline.chunk_size
     )
 
-    tgt_path = Path(eff_env["PGFUSEKI_BACKUP_TARGET_DIR"]) if eff_env.get("PGFUSEKI_BACKUP_TARGET_DIR") else target.path
+    fs_base = target if isinstance(target, FilesystemTargetConfig) else FilesystemTargetConfig(prefix=target.prefix)
+    s3_base = target if isinstance(target, S3TargetConfig) else None
+
+    tgt_path = (
+        Path(eff_env["PGFUSEKI_BACKUP_TARGET_DIR"]) if eff_env.get("PGFUSEKI_BACKUP_TARGET_DIR") else fs_base.path
+    )
     tgt_prefix = (
         validate_prefix(eff_env["PGFUSEKI_BACKUP_TARGET_PREFIX"])
         if "PGFUSEKI_BACKUP_TARGET_PREFIX" in eff_env and eff_env["PGFUSEKI_BACKUP_TARGET_PREFIX"].strip()
         else target.prefix
     )
 
+    s3_bucket = (eff_env.get("PGFUSEKI_BACKUP_S3_BUCKET") or (s3_base.bucket if s3_base else "")).strip()
+    s3_region = (eff_env.get("PGFUSEKI_BACKUP_S3_REGION") or (s3_base.region if s3_base else "us-east-1")).strip()
+    s3_endpoint = (
+        eff_env["PGFUSEKI_BACKUP_S3_ENDPOINT_URL"].strip().rstrip("/")
+        if eff_env.get("PGFUSEKI_BACKUP_S3_ENDPOINT_URL")
+        else (s3_base.endpoint_url if s3_base else None)
+    )
+    s3_addressing_style: str = (
+        eff_env["PGFUSEKI_BACKUP_S3_ADDRESSING_STYLE"]
+        if eff_env.get("PGFUSEKI_BACKUP_S3_ADDRESSING_STYLE")
+        else (s3_base.addressing_style if s3_base else "auto")
+    )
+    s3_sse_raw: str | None = (
+        eff_env["PGFUSEKI_BACKUP_S3_SSE"]
+        if eff_env.get("PGFUSEKI_BACKUP_S3_SSE")
+        else (s3_base.sse if s3_base else None)
+    )
+    s3_kms_key_id: str | None = (
+        eff_env["PGFUSEKI_BACKUP_S3_KMS_KEY_ID"].strip()
+        if eff_env.get("PGFUSEKI_BACKUP_S3_KMS_KEY_ID")
+        else (s3_base.kms_key_id if s3_base else None)
+    )
+    s3_access_key_id = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_S3_ACCESS_KEY_ID",
+        "PGFUSEKI_BACKUP_S3_ACCESS_KEY_ID_FILE",
+        s3_base.access_key_id if s3_base else None,
+    )
+    s3_secret_access_key = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_S3_SECRET_ACCESS_KEY",
+        "PGFUSEKI_BACKUP_S3_SECRET_ACCESS_KEY_FILE",
+        s3_base.secret_access_key if s3_base else None,
+    )
+    s3_session_token = _secret_from_env(
+        eff_env,
+        "PGFUSEKI_BACKUP_S3_SESSION_TOKEN",
+        "PGFUSEKI_BACKUP_S3_SESSION_TOKEN_FILE",
+        s3_base.session_token if s3_base else None,
+    )
+    s3_chunk_mb = (
+        _parse_int_env(
+            eff_env["PGFUSEKI_BACKUP_S3_MULTIPART_CHUNK_SIZE_MB"],
+            "PGFUSEKI_BACKUP_S3_MULTIPART_CHUNK_SIZE_MB",
+            minimum=5,
+            maximum=5120,
+        )
+        if eff_env.get("PGFUSEKI_BACKUP_S3_MULTIPART_CHUNK_SIZE_MB")
+        else (s3_base.multipart_chunk_size_mb if s3_base else 8)
+    )
+    s3_verify_tls = (
+        _parse_bool_env(eff_env["PGFUSEKI_BACKUP_S3_VERIFY_TLS"], "PGFUSEKI_BACKUP_S3_VERIFY_TLS")
+        if "PGFUSEKI_BACKUP_S3_VERIFY_TLS" in eff_env and eff_env["PGFUSEKI_BACKUP_S3_VERIFY_TLS"].strip()
+        else (s3_base.verify_tls if s3_base else True)
+    )
+    s3_ca_bundle = (
+        Path(eff_env["PGFUSEKI_BACKUP_S3_CA_BUNDLE"])
+        if eff_env.get("PGFUSEKI_BACKUP_S3_CA_BUNDLE")
+        else (s3_base.ca_bundle if s3_base else None)
+    )
+
+    tgt_type_raw: str | None = (
+        eff_env["PGFUSEKI_BACKUP_TARGET_TYPE"]
+        if eff_env.get("PGFUSEKI_BACKUP_TARGET_TYPE")
+        else (target.type if has_file_target_type else None)
+    )
     ret_tz = eff_env.get("PGFUSEKI_BACKUP_TIMEZONE") or retention.timezone
     if eff_env.get("PGFUSEKI_BACKUP_LOG_FORMAT"):
         log_format = eff_env["PGFUSEKI_BACKUP_LOG_FORMAT"].strip().lower()
@@ -832,11 +1054,42 @@ def load_backup_config(
     if overrides.get("chunk_size") is not None:
         pipe_chunk = int(overrides["chunk_size"])
 
+    if overrides.get("target_type") is not None:
+        tgt_type_raw = str(overrides["target_type"])
     if overrides.get("target_dir") is not None:
         tgt_path = Path(str(overrides["target_dir"]))
     if overrides.get("target_prefix") is not None:
         tgt_prefix = validate_prefix(str(overrides["target_prefix"]))
-
+    if overrides.get("s3_bucket") is not None:
+        s3_bucket = str(overrides["s3_bucket"]).strip()
+    if overrides.get("s3_region") is not None:
+        s3_region = str(overrides["s3_region"]).strip()
+    if overrides.get("s3_endpoint_url") is not None:
+        s3_endpoint = str(overrides["s3_endpoint_url"]).strip().rstrip("/")
+    if overrides.get("s3_addressing_style") is not None:
+        s3_addressing_style = str(overrides["s3_addressing_style"])
+    if overrides.get("s3_sse") is not None:
+        s3_sse_raw = str(overrides["s3_sse"])
+    if overrides.get("s3_kms_key_id") is not None:
+        s3_kms_key_id = str(overrides["s3_kms_key_id"]).strip()
+    if overrides.get("s3_access_key_id_ref") is not None:
+        s3_access_key_id = SecretRef.parse(
+            str(overrides["s3_access_key_id_ref"]), allow_direct=False, field_name="--s3-access-key-id-ref"
+        )
+    if overrides.get("s3_secret_access_key_ref") is not None:
+        s3_secret_access_key = SecretRef.parse(
+            str(overrides["s3_secret_access_key_ref"]), allow_direct=False, field_name="--s3-secret-access-key-ref"
+        )
+    if overrides.get("s3_session_token_ref") is not None:
+        s3_session_token = SecretRef.parse(
+            str(overrides["s3_session_token_ref"]), allow_direct=False, field_name="--s3-session-token-ref"
+        )
+    if overrides.get("s3_multipart_chunk_size_mb") is not None:
+        s3_chunk_mb = int(overrides["s3_multipart_chunk_size_mb"])
+    if overrides.get("s3_verify_tls") is not None:
+        s3_verify_tls = bool(overrides["s3_verify_tls"])
+    if overrides.get("s3_ca_bundle") is not None:
+        s3_ca_bundle = Path(str(overrides["s3_ca_bundle"]))
     if overrides.get("log_format"):
         log_format = str(overrides["log_format"]).lower()
 
@@ -869,7 +1122,31 @@ def load_backup_config(
         min_keep_per_dataset=retention.min_keep_per_dataset,
         tiers=retention.tiers,
     )
-    final_target = FilesystemTargetConfig(type="filesystem", path=tgt_path, prefix=tgt_prefix)
+    eff_target_type = (
+        _as_target_type(tgt_type_raw) if tgt_type_raw is not None else ("s3" if s3_bucket else "filesystem")
+    )
+    final_target: TargetConfig
+    if eff_target_type == "filesystem":
+        final_target = FilesystemTargetConfig(type="filesystem", path=tgt_path, prefix=tgt_prefix)
+    else:
+        if not s3_bucket:
+            raise BackupConfigError("target.bucket is required when target.type='s3'")
+        final_target = S3TargetConfig(
+            type="s3",
+            bucket=s3_bucket,
+            region=s3_region,
+            prefix=tgt_prefix,
+            endpoint_url=s3_endpoint,
+            addressing_style=_as_s3_addressing_style(s3_addressing_style),
+            sse=_as_s3_sse(s3_sse_raw) if s3_sse_raw is not None else None,
+            kms_key_id=s3_kms_key_id,
+            access_key_id=s3_access_key_id,
+            secret_access_key=s3_secret_access_key,
+            session_token=s3_session_token,
+            multipart_chunk_size_mb=s3_chunk_mb,
+            verify_tls=s3_verify_tls,
+            ca_bundle=s3_ca_bundle,
+        )
     return BackupConfig(
         source=final_source,
         pipeline=final_pipeline,

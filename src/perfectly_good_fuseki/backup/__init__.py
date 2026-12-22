@@ -8,6 +8,7 @@ from perfectly_good_fuseki.backup.config import (
     PipelineConfig,
     RetentionConfig,
     RetentionTier,
+    S3TargetConfig,
     SecretRef,
     SecretValue,
     default_retention_tiers,
@@ -40,6 +41,7 @@ from perfectly_good_fuseki.backup.pipeline import (
     StreamingBackupEncoder,
     decode_and_verify_stream,
 )
+from perfectly_good_fuseki.backup.s3_target import S3BackupTarget
 from perfectly_good_fuseki.backup.sources import BackupSourceError
 from perfectly_good_fuseki.backup.targets import (
     BackupEntry,
@@ -73,6 +75,8 @@ __all__ = [
     "RestoreResult",
     "RetentionConfig",
     "RetentionTier",
+    "S3BackupTarget",
+    "S3TargetConfig",
     "SecretRef",
     "SecretValue",
     "StreamingBackupEncoder",
