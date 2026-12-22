@@ -1,9 +1,11 @@
 """End-to-end container integration tests (run via `uv run pytest -m integration -v`)."""
 
+import gzip
 import json
 import re
 import shutil
 import subprocess
+import time
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
@@ -25,6 +27,7 @@ ROOT_DIR = find_repo_root()
 ADMIN_AUTH = ("admin", "change-me")
 RW_USER_AUTH = ("rw_user", "change-me")
 RO_USER_AUTH = ("ro_user", "change-me")
+BACKUP_USER_AUTH = ("backup_user", "change-me")
 
 pytestmark = pytest.mark.integration
 
@@ -404,7 +407,7 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
     update_form = urllib.parse.urlencode({"update": forbid_update})
 
     # 1. /$/ping is reachable (200) anonymously and with every valid principal
-    for principal in (None, RO_USER_AUTH, RW_USER_AUTH, ADMIN_AUTH):
+    for principal in (None, BACKUP_USER_AUTH, RO_USER_AUTH, RW_USER_AUTH, ADMIN_AUTH):
         ping_resp = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", "/$/ping", auth=principal)
         assert ping_resp is not None and ping_resp.status == 200
 
@@ -435,10 +438,63 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
         ("admin", "wrong-pass"),
         ("rw_user", "wrong-pass"),
         ("ro_user", "wrong-pass"),
+        ("backup_user", "wrong-pass"),
         ("reader", "change-me"),
         ("ghost", "change-me"),
     ):
         assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=bad_auth).status == 401
+
+    # 3b. Dedicated backup_user: allowed ONLY on GET /default/get (including N-Quads MVCC export);
+    #     405 on POST/PUT/DELETE /default/get; 403 on /query, /shacl, /update, /data, POST /default, and /$/**.
+    nq_resp = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "GET",
+        "/default/get",
+        headers={"Accept": "application/n-quads"},
+        auth=BACKUP_USER_AUTH,
+    )
+    assert nq_resp is not None and nq_resp.status == 200
+    assert "fuseki integration test item" in nq_resp.body
+    assert "http://example.org/namedgraph" in nq_resp.body
+
+    for write_method in ("POST", "PUT", "DELETE"):
+        has_body = write_method in {"POST", "PUT"}
+        refused = http_request(
+            seeded_fuseki.host,
+            seeded_fuseki.port,
+            write_method,
+            "/default/get?default",
+            body=forbid_ttl if has_body else None,
+            headers={"Content-Type": "text/turtle"} if has_body else None,
+            auth=BACKUP_USER_AUTH,
+        )
+        assert refused is not None and refused.status == 405
+
+    assert _sparql_query(seeded_fuseki, "SELECT * WHERE {} LIMIT 1", auth=BACKUP_USER_AUTH).status == 403
+    assert _sparql_update(seeded_fuseki, forbid_update, auth=BACKUP_USER_AUTH).status == 403
+    bk_shacl = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/default/shacl?graph=default",
+        body=shacl_valid,
+        headers={"Content-Type": "text/turtle"},
+        auth=BACKUP_USER_AUTH,
+    )
+    assert bk_shacl is not None and bk_shacl.status == 403
+    for method in ("GET", "POST", "PUT", "DELETE"):
+        has_body = method in {"POST", "PUT"}
+        resp = http_request(
+            seeded_fuseki.host,
+            seeded_fuseki.port,
+            method,
+            "/default/data?default",
+            body=forbid_ttl if has_body else None,
+            headers={"Content-Type": "text/turtle"} if has_body else None,
+            auth=BACKUP_USER_AUTH,
+        )
+        assert resp is not None and resp.status == 403, f"expected 403 for backup_user {method} /default/data"
 
     # 4. Read endpoints (/query + Lucene, GET /get, /shacl valid & invalid) work for ALL 3 roles,
     #    and read-only GSP /get refuses POST/PUT/DELETE with 405 for ALL 3 roles (even admin).
@@ -556,7 +612,7 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
     rw_gsp_del = http_request(seeded_fuseki.host, seeded_fuseki.port, "DELETE", rw_gsp_path, auth=RW_USER_AUTH)
     assert rw_gsp_del is not None and 200 <= rw_gsp_del.status < 300
 
-    # 7. BOTH ro_user and rw_user strictly denied (403) on dataset-root POST /* and ALL control-plane /$/** endpoints
+    # 7. backup_user, ro_user, and rw_user strictly denied (403) on dataset-root POST /* and ALL /$/** endpoints
     admin_paths = (
         ("GET", "/$/server"),
         ("GET", "/$/datasets"),
@@ -564,7 +620,7 @@ def test_shiro_rbac_enforcement(seeded_fuseki: FusekiInstance) -> None:
         ("POST", "/$/backup/default"),
         ("POST", "/$/compact/default"),
     )
-    for role_name, auth in (("ro_user", RO_USER_AUTH), ("rw_user", RW_USER_AUTH)):
+    for role_name, auth in (("backup_user", BACKUP_USER_AUTH), ("ro_user", RO_USER_AUTH), ("rw_user", RW_USER_AUTH)):
         root_post = http_request(
             seeded_fuseki.host,
             seeded_fuseki.port,
@@ -780,6 +836,55 @@ def test_tdb2_bulk_load_textindexer_and_compaction(seeded_fuseki: FusekiInstance
     assert post_compact.status == 200 and "fuseki integration test item" in post_compact.body
 
 
+@pytest.mark.capability("admin_backup_volume")
+def test_admin_backup_writes_to_persistent_volume_via_symlink(seeded_fuseki: FusekiInstance) -> None:
+    """Verify POST /$/backup/default writes a valid .nq.gz into persistent FUSEKI_BACKUPS via symlink."""
+    rt = seeded_fuseki.runtime
+
+    # Confirm $FUSEKI_BASE/backups is symlinked to persistent /fuseki/data/backups (not RAM tmpfs)
+    link_res = run_cmd([rt, "exec", seeded_fuseki.container, "readlink", "/fuseki/run/backups"], capture=True)
+    assert link_res.stdout.strip() == "/fuseki/data/backups"
+
+    bk_resp = http_request(
+        seeded_fuseki.host,
+        seeded_fuseki.port,
+        "POST",
+        "/$/backup/default",
+        auth=ADMIN_AUTH,
+    )
+    assert bk_resp is not None and bk_resp.status == 200
+    task_id = bk_resp.json()["taskId"]
+
+    deadline = time.monotonic() + 30.0
+    finished = False
+    while time.monotonic() < deadline:
+        t_resp = http_request(seeded_fuseki.host, seeded_fuseki.port, "GET", f"/$/tasks/{task_id}", auth=ADMIN_AUTH)
+        assert t_resp is not None and t_resp.status == 200
+        tdata = t_resp.json()
+        if tdata.get("finished"):
+            assert tdata.get("success") is True, f"backup task failed: {tdata}"
+            finished = True
+            break
+        time.sleep(0.2)
+    assert finished, f"backup task {task_id} did not finish in time"
+
+    list_res = run_cmd(
+        [rt, "exec", seeded_fuseki.container, "sh", "-c", "ls -1 /fuseki/data/backups/default_*.nq.gz"],
+        capture=True,
+    )
+    files = [line.strip() for line in list_res.stdout.splitlines() if line.strip()]
+    assert files, "expected at least one default_*.nq.gz file inside persistent /fuseki/data/backups"
+
+    raw_gz = subprocess.run(
+        [rt, "exec", seeded_fuseki.container, "cat", files[-1]],
+        capture_output=True,
+        check=True,
+    ).stdout
+    nq_text = gzip.decompress(raw_gz).decode("utf-8")
+    assert "fuseki integration test item" in nq_text
+    assert "http://example.org/namedgraph" in nq_text
+
+
 # ── Standalone Security, Config Override & Structured Logging Probes ─────────
 
 
@@ -810,15 +915,16 @@ def test_fail_closed_on_shipped_default_credentials_full_and_partial(
     assert res.returncode != 0
     assert "Refusing to start with shipped default credentials" in (res.stderr + res.stdout)
 
-    # 2) Partial overrides: rotating two users while leaving ANY single shipped hash must STILL fail closed
+    # 2) Partial overrides: rotating three users while leaving ANY single shipped hash must STILL fail closed
     shipped_shiro = (ROOT_DIR / "config" / "shiro.ini").read_text(encoding="utf-8")
-    for leftover_user in ("admin", "rw_user", "ro_user"):
+    all_users = (("admin", "admin"), ("rw_user", "write"), ("ro_user", "read"), ("backup_user", "backup"))
+    for leftover_user, _ in all_users:
         cfg_dir = tmp_path / f"partial-override-{leftover_user}"
         cfg_dir.mkdir(mode=0o755)
         shutil.copy(ROOT_DIR / "config" / "config.ttl", cfg_dir / "config.ttl")
         shutil.copy(ROOT_DIR / "config" / "log4j2.xml", cfg_dir / "log4j2.xml")
         partial_shiro = shipped_shiro
-        for user, roles in (("admin", "admin"), ("rw_user", "write"), ("ro_user", "read")):
+        for user, roles in all_users:
             if user == leftover_user:
                 continue
             partial_shiro = re.sub(

@@ -154,7 +154,12 @@ def test_dockerfile_declares_oci_labels_healthcheck_and_container_jvm_defaults()
 
     assert "HEALTHCHECK " in dockerfile and "/$/ping" in dockerfile
     assert "DATASET_NAME=default" in dockerfile
+    assert "FUSEKI_BACKUPS=/fuseki/data/backups" in dockerfile
     assert "Invalid DATASET_NAME" in entrypoint
+    assert "SHIPPED_BACKUP_USER_HASH" in entrypoint
+    assert 'ln -sfn "$FUSEKI_BACKUPS" "$FUSEKI_BASE/backups"' in entrypoint
+    shiro = (ROOT_DIR / "config" / "shiro.ini").read_text(encoding="utf-8")
+    assert "backup_user =" in shiro and "backup = gsp:read" in shiro
     assert "--compress=zip-6" in dockerfile and "--compress=2" not in dockerfile
     assert "--multi-release 21" not in dockerfile
     assert "java.desktop" not in dockerfile

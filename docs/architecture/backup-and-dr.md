@@ -32,8 +32,9 @@ All assumptions were verified empirically against `localhost/pgfuseki:0.2.0-test
 - `GET /default` returns `400 No endpoint for request` because `config/config.ttl` mounts explicit named endpoints
   (`/get`, `/data`, `/query`, `/update`, `/shacl`).
 - **`GET /{dataset}/get` with `Accept: application/n-quads`** returns `200 OK` (`Content-Type: application/n-quads`)
-  for **`ro_user`** (our existing least-privilege read-only role — zero `shiro.ini` changes, no `admin` or write
-  credentials needed on the backup runner).
+  for any principal holding `gsp:read` — specifically our dedicated least-privilege **`backup_user`** (`backup =
+  gsp:read` in `config/shiro.ini`, strictly scoped to `/*/get` with `403` on `/query`, `/shacl`, `/update`, `/data`,
+  and `/$/**`, keeping backup credential rotation and audit logs decoupled from `ro_user`).
 - Streams **both the default graph and all named graphs** inside a single TDB2 MVCC `TxnType.READ` transaction.
   Concurrent SPARQL writes continue without blocking and never contaminate the in-flight snapshot.
 - `GET /$/datasets` (`admin` role) enumerates active datasets (`{"datasets": [{"ds.name": "/default", ...}]}`) for
@@ -161,8 +162,9 @@ Precedence: **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file**
 
 ## Sequenced Implementation Roadmap (Epic `#9`)
 
-1. **`#140` — Runtime `FUSEKI_BACKUPS` symlink**: Wire `FUSEKI_BACKUPS` (default `/fuseki/data/backups`) ->
-   `$FUSEKI_BASE/backups` in `entrypoint.sh` with `--read-only` integration coverage.
+1. **`#140` — Runtime `FUSEKI_BACKUPS` symlink & dedicated `backup_user` role**: Wire `FUSEKI_BACKUPS` (default
+   `/fuseki/data/backups`) -> `$FUSEKI_BASE/backups` in `entrypoint.sh`, add dedicated `backup_user` (`backup =
+   gsp:read`) in `config/shiro.ini` with fail-closed guard, and add `--read-only` integration coverage.
 2. **`#141` — Core Python backup/restore engine + filesystem target** *(supersedes `#31` and `#32`)*: Declarative
    config schema, streaming `GET /{dataset}/get` + `zstd`, JSON manifest + SHA-256 verification, `filesystem` target,
    `--mode cold` (`tdb2.tdbloader` + `jena.textindexer` atomic swap) and `--mode live`, plus offline `tdb2.tdbbackup`
