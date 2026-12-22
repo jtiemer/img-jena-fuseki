@@ -26,6 +26,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Local-first Python dev/test dependency version & `uv.lock` drift preflight warnings (`tests/dep_check.py`),
   pinned multi-arch `MOTO_VERSION=5.2.7` in `ci-tools.env` with local-first `moto_image` fixture, and local-first
   `hadolint`/`trivy` checks in `.github/workflows/ci.yml` (#148).
+- Opt-in non-WORM GFS retention pruning (`pgfuseki data prune`, enforcing `min_keep_per_dataset >= 1` safety floor and
+  `--dry-run`) and generated AWS S3 `PutBucketLifecycleConfiguration` JSON (`pgfuseki data lifecycle-policy`) driven
+  from the unified `retention.tiers` schema (#33).
 
 ## [0.2.0] - 2026-12-21
 

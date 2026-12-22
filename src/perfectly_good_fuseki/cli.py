@@ -19,8 +19,10 @@ from perfectly_good_fuseki.backup import (
     RestoreError,
     SecretRef,
     TargetError,
+    generate_s3_lifecycle_policy,
     list_backups,
     load_backup_config,
+    prune_backups,
     run_backup,
     run_restore,
     verify_backup,
@@ -408,6 +410,59 @@ def _cmd_data_restore(args: argparse.Namespace) -> int:
             f"{prefix}{green('Restored')} ({res.mode}) {cyan(res.source_dataset)}->{cyan(res.target_dataset)} "
             f"bytes={res.stats.plaintext_bytes} {lucene_note} from {dim(res.manifest_key)}"
         )
+    return 0
+
+
+def _cmd_data_prune(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        res = prune_backups(cfg, dataset=args.dataset, dry_run=bool(args.dry_run))
+    except (BackupConfigError, ManifestError, TargetError) as exc:
+        die(str(exc))
+
+    if args.json:
+        print(json.dumps(res.as_dict(), indent=2))
+    else:
+        prefix = f"{dim('[dry-run]')} " if res.dry_run else ""
+        verb = "Would prune" if res.dry_run else "Pruned"
+        print(
+            f"{prefix}{green(verb)} {len(res.pruned)} backup(s) "
+            f"(kept={len(res.kept)}, reclaimed={res.bytes_reclaimed}B)."
+        )
+        for decision in res.pruned:
+            m = decision.entry.manifest
+            print(
+                f"  - {cyan(m.dataset)} [{yellow(m.tier)}] {m.created_at} "
+                f"({decision.reason}) {dim(decision.entry.manifest_key)}"
+            )
+    return 0
+
+
+def _cmd_data_lifecycle_policy(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        policy = generate_s3_lifecycle_policy(
+            cfg.retention,
+            prefix=cfg.target.prefix,
+            abort_incomplete_multipart_days=args.abort_multipart_days,
+        )
+    except (BackupConfigError, ValueError) as exc:
+        die(str(exc))
+
+    rendered = json.dumps(policy, indent=2) + "\n"
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        print(f"{green('Wrote')} S3 Lifecycle policy JSON to {cyan(str(out_path))}")
+    else:
+        print(rendered, end="")
     return 0
 
 
@@ -927,6 +982,35 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
         "--dry-run", action="store_true", help="Verify backup and print restore plan without mutating."
     )
     p_drestore.set_defaults(handler=_cmd_data_restore)
+
+    p_dprune = data_sub.add_parser(
+        "prune",
+        help="Prune expired backups on non-WORM filesystem targets using configured retention.tiers.",
+    )
+    p_dprune.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    _add_backup_target_args(p_dprune)
+    p_dprune.add_argument("--dataset", default=None, help="Optional dataset name filter.")
+    p_dprune.add_argument(
+        "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
+    )
+    p_dprune.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_dprune.add_argument("--dry-run", action="store_true", help="Report planned deletions without deleting files.")
+    p_dprune.set_defaults(handler=_cmd_data_prune)
+
+    p_dlifecycle = data_sub.add_parser(
+        "lifecycle-policy",
+        help="Generate AWS S3 PutBucketLifecycleConfiguration JSON from configured retention.tiers.",
+    )
+    p_dlifecycle.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    p_dlifecycle.add_argument("--target-prefix", default=None, help="Optional S3 key prefix filter.")
+    p_dlifecycle.add_argument(
+        "--abort-multipart-days",
+        type=int,
+        default=7,
+        help="Days after initiation to abort incomplete multipart uploads (default: 7).",
+    )
+    p_dlifecycle.add_argument("--output", default=None, help="Write JSON policy to file instead of stdout.")
+    p_dlifecycle.set_defaults(handler=_cmd_data_lifecycle_policy)
 
     # jena (pinned FUSEKI_VERSION check & bump)
     p_jena = subparsers.add_parser("jena", help="Check and bump pinned Apache Jena / Fuseki version and checksums.")

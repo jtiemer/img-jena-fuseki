@@ -41,6 +41,14 @@ from perfectly_good_fuseki.backup.pipeline import (
     StreamingBackupEncoder,
     decode_and_verify_stream,
 )
+from perfectly_good_fuseki.backup.retention import (
+    PrunableTarget,
+    PruneDecision,
+    PruneResult,
+    generate_s3_lifecycle_policy,
+    plan_prune,
+    prune_backups,
+)
 from perfectly_good_fuseki.backup.s3_target import S3BackupTarget
 from perfectly_good_fuseki.backup.sources import BackupSourceError
 from perfectly_good_fuseki.backup.targets import (
@@ -70,6 +78,9 @@ __all__ = [
     "ManifestError",
     "PipelineConfig",
     "PipelineError",
+    "PrunableTarget",
+    "PruneDecision",
+    "PruneResult",
     "PutObjectMetadata",
     "RestoreError",
     "RestoreResult",
@@ -90,6 +101,9 @@ __all__ = [
     "load_backup_config",
     "manifest_key_for_payload",
     "matches_tier_rule",
+    "generate_s3_lifecycle_policy",
+    "plan_prune",
+    "prune_backups",
     "resolve_tier",
     "run_backup",
     "run_restore",

@@ -38,7 +38,8 @@ GitHub Issues are the source of truth for execution tracking; this document summ
 | | Persistent `FUSEKI_BACKUPS` symlink (`entrypoint.sh`) & dedicated `backup_user` role | Done | `#140` |
 | | Core streaming `zstd` backup/restore engine, manifests, & `filesystem` target | Done | `#141` |
 | | AWS S3 target (Object Lock WORM, GFS tiers) + `motoserver/moto` CI DR drill | Done | `#142` |
-| | Non-WORM retention pruning, S3 Lifecycle templates, & client-side AEAD encryption | Planned | `#33`, `#143` |
+| | Opt-in non-WORM retention pruning (`data prune`) & S3 Lifecycle policy JSON (`data lifecycle-policy`) | Done | `#33` |
+| | Client-side streaming AEAD encryption (`age` / AWS KMS encrypt-only) | Planned | `#143` |
 | | Azure Blob / ADLS Gen2 target adapter + Azurite CI DR drill | Planned | `#34` |
 | **DevEx & Testing** | Repo-local Python dev CLI (`uv run pgfuseki`) replacing dev Bash scripts | Done | — |
 | | Pure `pytest` offline smoke + container integration suites + capability coverage | Done | — |

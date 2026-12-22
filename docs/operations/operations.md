@@ -88,6 +88,23 @@ pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
 - Uses standard AWS IAM/STS/IRSA/IMDS credentials by default; static keys, when required for S3-compatible endpoints,
   must be supplied via `PGFUSEKI_BACKUP_S3_*` env vars or `env://`/`file://` secret references.
 
+### Retention Pruning & S3 Lifecycle Policy (`#33`)
+
+Both local non-WORM pruning and AWS S3 Lifecycle policy generation read the same `retention.tiers` block:
+
+```bash
+# Preview and execute non-WORM local filesystem pruning (enforces min_keep_per_dataset >= 1 floor):
+pgfuseki data prune --target-dir ./backups --dry-run
+pgfuseki data prune --target-dir ./backups
+
+# Generate AWS S3 PutBucketLifecycleConfiguration JSON for WORM buckets:
+pgfuseki data lifecycle-policy --config backup.toml --output s3-lifecycle.json
+aws s3api put-bucket-lifecycle-configuration --bucket my-worm-backups \
+  --lifecycle-configuration file://s3-lifecycle.json
+```
+
+- Client-side `prune` is intentionally restricted to non-WORM `filesystem` targets and fails closed on `s3` targets.
+
 ### Atomic Cold Restore (Default & Recommended)
 
 Verifies both `payload_sha256` and `plaintext_sha256` before touching live data, bulk-loads into a clean staging
