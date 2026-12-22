@@ -8,8 +8,8 @@ release artifacts.
 
 | Release Line | Supported |
 |---|---|
-| Latest minor release (`0.2.x`) | Yes |
-| Older minor releases (`< 0.2.0`) | No — upgrade to the latest patch/minor release |
+| Latest minor release (`0.3.x`) | Yes |
+| Older minor releases (`< 0.3.0`) | No — upgrade to the latest patch/minor release |
 
 ## Security Updates & Image Versioning Cadence
 
