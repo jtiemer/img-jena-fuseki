@@ -12,6 +12,13 @@ Suitable for liveness/readiness probes, and for settling disputes about whether 
 curl -fsS http://localhost:3030/$/ping
 ```
 
+
+## Transport Security (TLS/mTLS) & DMZ Reverse Proxy
+
+By default `pgfuseki` serves plain HTTP (`:3030`) with Apache Shiro HTTP Basic Auth for frictionless local development.
+For production HTTPS, PEM or PKCS12/JKS certificates, mutual TLS (`mTLS`), and DMZ reverse-proxy setups (Caddy, NGINX,
+Kubernetes Ingress, Azure AppGW), follow the complete step-by-step walkthrough in
+[TLS/HTTPS, mTLS, and DMZ Reverse-Proxy Deployment Guide](tls-and-proxy.md).
 ## Logging
 
 All output goes to `stdout` via log4j2. Default level: `INFO`. Silence does not necessarily indicate distress.

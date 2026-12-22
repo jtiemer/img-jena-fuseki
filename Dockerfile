@@ -142,7 +142,7 @@ RUN has_certs=0 \
          has_certs=1; \
        done \
     && apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates tzdata bash curl \
+    && apk add --no-cache ca-certificates tzdata bash curl openssl \
     && if [ "$has_certs" -eq 1 ]; then \
          cp /tmp/valid-certs/*.crt /usr/local/share/ca-certificates/; \
          update-ca-certificates; \
@@ -173,13 +173,12 @@ COPY --chown=fuseki:fuseki config/log4j2.xml /fuseki/config/log4j2.xml
 RUN chmod +x /entrypoint.sh \
     && chmod +x /fuseki/app/jena-cli/bin/*
 
-# Expose port
-EXPOSE 3030
+# Expose Fuseki HTTP (3030) and optional native HTTPS (8443) ports
+EXPOSE 3030 8443
 
-# Container healthcheck against unauthenticated Fuseki ping endpoint
+# Container healthcheck against unauthenticated Fuseki /$/ping endpoint (HTTP or HTTPS/mTLS)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["curl", "-fsS", "http://127.0.0.1:3030/$/ping"]
-
+  CMD ["sh", "-c", "if [ \"${ENABLE_TLS:-false}\" = \"true\" ]; then if [ -n \"${TLS_HEALTHCHECK_CERT_PATH:-}\" ] && [ -n \"${TLS_HEALTHCHECK_KEY_PATH:-}\" ]; then curl -fsSk --cert \"$TLS_HEALTHCHECK_CERT_PATH\" --key \"$TLS_HEALTHCHECK_KEY_PATH\" \"https://127.0.0.1:${TLS_PORT:-8443}/$/ping\"; else curl -fsSk \"https://127.0.0.1:${TLS_PORT:-8443}/$/ping\"; fi; else curl -fsS \"http://127.0.0.1:3030/$/ping\"; fi"]
 # Mark data volume
 VOLUME ["/fuseki/data"]
 

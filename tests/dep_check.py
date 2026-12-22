@@ -13,6 +13,8 @@ DEFAULT_MOTO_VERSION = "5.2.7"
 MIN_MOTO_VERSION = "5.0.0"
 DEFAULT_AZURITE_VERSION = "3.38.0"
 MIN_AZURITE_VERSION = "3.30.0"
+DEFAULT_CADDY_VERSION = "2.11.9-alpine"
+MIN_CADDY_VERSION = "2.8.0"
 MIN_BOTOCORE_SPEC = "botocore>=1.36"
 
 
@@ -216,5 +218,55 @@ def check_azurite_version_warning(
         return (
             f"Local Azurite image version {detected_version} is older than pinned {pinned_version}; "
             f"consider pulling mcr.microsoft.com/azure-storage/azurite:{pinned_version}."
+        )
+    return None
+
+
+def resolve_caddy_image_ref(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return `(image_ref, pinned_version)` for the Caddy reverse-proxy integration test container."""
+    eff_env = os.environ if env is None else env
+    ci_tools = parse_ci_tools_env(repo_root / "ci-tools.env")
+    pinned = ci_tools.get("CADDY_VERSION", DEFAULT_CADDY_VERSION)
+    override = eff_env.get("PGFUSEKI_CADDY_IMAGE", "").strip()
+    if override:
+        return override, pinned
+    return f"docker.io/library/caddy:{pinned}", pinned
+
+
+def check_caddy_version_warning(
+    detected_version: str | None,
+    *,
+    pinned_version: str,
+    min_version: str = MIN_CADDY_VERSION,
+) -> str | None:
+    """Warn if a locally cached Caddy container image is below minimum or behind the pinned version."""
+    if not detected_version:
+        return (
+            f"Could not determine Caddy version inside local container image (pinned: {pinned_version}); "
+            "reverse-proxy TLS integration tests may behave unexpectedly."
+        )
+    # `caddy version` prints e.g. "v2.11.9 h1:..." -> extract leading version token.
+    raw_ver = detected_version.strip().split()[0].lstrip("v")
+    pin_base = pinned_version.split("-", 1)[0].lstrip("v")
+    try:
+        inst_ver = Version(raw_ver)
+        min_ver = Version(min_version)
+        pin_ver = Version(pin_base)
+    except InvalidVersion:
+        return f"Unparseable local Caddy version {detected_version!r} (pinned: {pinned_version})."
+
+    if inst_ver.release < min_ver.release:
+        return (
+            f"Local Caddy image version {raw_ver} is below minimum supported {min_version} "
+            f"(pinned: {pinned_version}); pull docker.io/library/caddy:{pinned_version}."
+        )
+    if inst_ver.release < pin_ver.release:
+        return (
+            f"Local Caddy image version {raw_ver} is older than pinned {pin_base}; "
+            f"consider pulling docker.io/library/caddy:{pinned_version}."
         )
     return None

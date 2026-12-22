@@ -40,6 +40,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
   `If-None-Match: *`), Blob Index Tags & metadata, access-tier mapping, CMK `encryption_scope`, version-level WORM
   immutability (`Locked`/`Unlocked`), `pgfuseki data lifecycle-policy --provider azure`, pinned local-first
   `AZURITE_VERSION=3.38.0`, and end-to-end Azurite DR drill (#34).
+- Architecture Decision Record for TLS/mTLS, DMZ reverse proxies, and enterprise Shiro identity
+  (`docs/architecture/tls-and-identity.md`).
+- Native Jetty 12 TLS/HTTPS listener (`ENABLE_TLS=true`, `TLS_PORT=8443`, TLS 1.2/1.3 only, plaintext `:3030` closed by
+  default) supporting both PKCS12/JKS (`TLS_KEYSTORE_PATH` + `TLS_KEYSTORE_PASSWORD_FILE`/`TLS_KEYSTORE_PASSWORD`) and
+  PEM (`TLS_CERT_PATH` + `TLS_KEY_PATH` converted via bundled `openssl` into ephemeral `0600` PKCS12 on `/fuseki/run`
+  `tmpfs`), optional mTLS (`TLS_CLIENT_AUTH=want|need`), opt-in `TRUST_PROXY_HEADERS=true`
+  (`ForwardedRequestCustomizer`), TLS/mTLS-aware `HEALTHCHECK`, pinned `CADDY_VERSION=2.11.9-alpine` 3-topology DMZ
+  integration tests, and step-by-step operator guide (`docs/operations/tls-and-proxy.md`) (#18).
 
 ## [0.2.0] - 2026-12-21
 
