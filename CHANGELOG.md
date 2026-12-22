@@ -35,6 +35,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 - Backup filename & manifest provenance (`source_host`, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` /
   `--source-host`) and per-dataset conservative RPO timestamps (`created_at` backdated by 1 minute from `started_at`,
   with exact `started_at`/`completed_at` recorded in the manifest).
+- Azure Blob Storage / ADLS Gen2 `AzureBlobBackupTarget` adapter (`--target-type azure-blob`, optional
+  `azure-storage-blob>=12.24` extra `[azure]`) with strictly append-only Block Blob streaming (`overwrite=False` /
+  `If-None-Match: *`), Blob Index Tags & metadata, access-tier mapping, CMK `encryption_scope`, version-level WORM
+  immutability (`Locked`/`Unlocked`), `pgfuseki data lifecycle-policy --provider azure`, pinned local-first
+  `AZURITE_VERSION=3.38.0`, and end-to-end Azurite DR drill (#34).
 
 ## [0.2.0] - 2026-12-21
 

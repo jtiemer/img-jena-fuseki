@@ -94,6 +94,24 @@ pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
 - Uses standard AWS IAM/STS/IRSA/IMDS credentials by default; static keys, when required for S3-compatible endpoints,
   must be supplied via `PGFUSEKI_BACKUP_S3_*` env vars or `env://`/`file://` secret references.
 
+
+### Azure Blob Storage / ADLS Gen2 Target (`--target-type azure-blob`)
+
+Install the optional Azure dependency (`pip install 'perfectly-good-fuseki[azure]'`, included in `uv sync --group dev`)
+to stream backups to Azure Blob Storage / ADLS Gen2 containers with strictly append-only creation (`overwrite=False` /
+`If-None-Match: *`), bounded-memory Block Blob staging (`stage_block` + `commit_block_list`), GFS Blob Index Tags +
+metadata, access tier mapping (`Hot` / `Cool` / `Cold` / `Archive`), optional CMK `encryption_scope`, and version-level
+WORM immutability (`Locked` / `Unlocked`):
+
+```bash
+export AZURE_STORAGE_ACCOUNT="myfusekistorage"
+export AZURE_STORAGE_KEY="your-account-key"  # or use scoped write-only SAS / Managed Identity
+pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
+  --target-type azure-blob --azure-container fuseki-dr-backups
+
+# Generate Azure Storage Blob Management Policy JSON from retention.tiers:
+pgfuseki data lifecycle-policy --provider azure --azure-container fuseki-dr-backups --output azure-lifecycle.json
+```
 ### Retention Pruning & S3 Lifecycle Policy (`#33`)
 
 Both local non-WORM pruning and AWS S3 Lifecycle policy generation read the same `retention.tiers` block:

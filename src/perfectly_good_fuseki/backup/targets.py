@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Protocol
 
 from perfectly_good_fuseki.backup.config import (
+    AzureBlobTargetConfig,
     FilesystemTargetConfig,
     S3TargetConfig,
     TargetConfig,
@@ -216,4 +217,8 @@ def create_target(cfg: TargetConfig) -> BackupTarget:
         from perfectly_good_fuseki.backup.s3_target import S3BackupTarget
 
         return S3BackupTarget(cfg)
+    if isinstance(cfg, AzureBlobTargetConfig):
+        from perfectly_good_fuseki.backup.azure_target import AzureBlobBackupTarget
+
+        return AzureBlobBackupTarget(cfg)
     raise TargetError(f"unsupported target configuration: {cfg!r}")

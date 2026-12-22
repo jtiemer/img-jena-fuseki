@@ -11,6 +11,7 @@ from pathlib import Path
 
 from perfectly_good_fuseki.auth import DEFAULT_SHIRO1_ITERATIONS, format_shiro_user_entry, shiro1_sha256_hash
 from perfectly_good_fuseki.backup import (
+    AzureBlobTargetConfig,
     BackupConfigError,
     BackupSourceError,
     CryptoError,
@@ -20,6 +21,7 @@ from perfectly_good_fuseki.backup import (
     RestoreError,
     SecretRef,
     TargetError,
+    generate_azure_lifecycle_policy,
     generate_s3_lifecycle_policy,
     list_backups,
     load_backup_config,
@@ -229,6 +231,16 @@ def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
         ("s3_session_token_ref", "s3_session_token_ref"),
         ("s3_multipart_chunk_size_mb", "s3_multipart_chunk_size_mb"),
         ("s3_ca_bundle", "s3_ca_bundle"),
+        ("azure_container", "azure_container"),
+        ("azure_account_name", "azure_account_name"),
+        ("azure_account_url", "azure_account_url"),
+        ("azure_account_key_ref", "azure_account_key_ref"),  # gitleaks:allow
+        ("azure_sas_token_ref", "azure_sas_token_ref"),  # gitleaks:allow
+        ("azure_connection_string_ref", "azure_connection_string_ref"),  # gitleaks:allow
+        ("azure_block_size_mb", "azure_block_size_mb"),
+        ("azure_access_tier", "azure_access_tier"),
+        ("azure_encryption_scope", "azure_encryption_scope"),
+        ("azure_ca_bundle", "azure_ca_bundle"),
         ("log_format", "log_format"),
     ):
         val = getattr(args, attr, None)
@@ -243,6 +255,8 @@ def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
         overrides["verify_tls"] = False
     if getattr(args, "s3_insecure", False):
         overrides["s3_verify_tls"] = False
+    if getattr(args, "azure_insecure", False):
+        overrides["azure_verify_tls"] = False
     return overrides
 
 
@@ -452,15 +466,28 @@ def _cmd_data_prune(args: argparse.Namespace) -> int:
 
 def _cmd_data_lifecycle_policy(args: argparse.Namespace) -> int:
     try:
+        lc_overrides: dict[str, object] = {}
+        if args.target_prefix is not None:
+            lc_overrides["target_prefix"] = args.target_prefix
         cfg = load_backup_config(
             config_path=Path(args.config) if args.config else None,
-            cli_overrides=_backup_cli_overrides(args),
+            cli_overrides=lc_overrides,
         )
-        policy = generate_s3_lifecycle_policy(
-            cfg.retention,
-            prefix=cfg.target.prefix,
-            abort_incomplete_multipart_days=args.abort_multipart_days,
-        )
+        if args.provider == "azure":
+            default_container = cfg.target.container if isinstance(cfg.target, AzureBlobTargetConfig) else "backups"
+            policy = generate_azure_lifecycle_policy(
+                cfg.retention,
+                container=args.azure_container or default_container,
+                prefix=cfg.target.prefix,
+            )
+            label = "Azure Blob Management Policy"
+        else:
+            policy = generate_s3_lifecycle_policy(
+                cfg.retention,
+                prefix=cfg.target.prefix,
+                abort_incomplete_multipart_days=args.abort_multipart_days,
+            )
+            label = "S3 Lifecycle policy"
     except (BackupConfigError, ValueError) as exc:
         die(str(exc))
 
@@ -469,7 +496,7 @@ def _cmd_data_lifecycle_policy(args: argparse.Namespace) -> int:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(rendered, encoding="utf-8")
-        print(f"{green('Wrote')} S3 Lifecycle policy JSON to {cyan(str(out_path))}")
+        print(f"{green('Wrote')} {label} JSON to {cyan(str(out_path))}")
     else:
         print(rendered, end="")
     return 0
@@ -646,12 +673,12 @@ def _cmd_help(args: argparse.Namespace, command_parsers: dict[str, argparse.Argu
 
 
 def _add_backup_target_args(parser: argparse.ArgumentParser) -> None:
-    """Register shared filesystem and S3 backup target CLI flags on `data backup|list|verify|restore`."""
+    """Register shared filesystem, S3, and Azure Blob target CLI flags on `data backup|list|verify|restore`."""
     parser.add_argument(
         "--target-type",
-        choices=["filesystem", "s3"],
+        choices=["filesystem", "s3", "azure-blob"],
         default=None,
-        help="Backup target backend (default: filesystem, or s3 when --s3-bucket is provided).",
+        help="Backup target backend (default: filesystem, or s3/azure-blob when bucket/container is set).",
     )
     parser.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
     parser.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
@@ -698,6 +725,45 @@ def _add_backup_target_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--s3-ca-bundle", default=None, help="Custom CA certificate bundle path for S3 HTTPS.")
     parser.add_argument("--s3-insecure", action="store_true", help="Disable TLS verification for custom S3 endpoint.")
+    parser.add_argument(
+        "--azure-container", default=None, help="Azure Blob container name (for --target-type azure-blob)."
+    )
+    parser.add_argument("--azure-account-name", default=None, help="Azure Storage account name.")
+    parser.add_argument(
+        "--azure-account-url",
+        default=None,
+        help="Custom Azure Blob account URL (for Azurite, Sovereign clouds, or Private Link).",
+    )
+    parser.add_argument(
+        "--azure-account-key-ref",
+        default=None,
+        help="Secret reference for Azure Storage account key (env://VAR or file:///path).",
+    )
+    parser.add_argument(
+        "--azure-sas-token-ref",
+        default=None,
+        help="Secret reference for scoped write-only Azure SAS token (env://VAR or file:///path).",
+    )
+    parser.add_argument(
+        "--azure-connection-string-ref",
+        default=None,
+        help="Secret reference for Azure Storage connection string (env://VAR or file:///path).",
+    )
+    parser.add_argument(
+        "--azure-block-size-mb",
+        type=int,
+        default=None,
+        help="Azure Block Blob streaming staging block size in MiB (1-100, default: 4).",
+    )
+    parser.add_argument(
+        "--azure-access-tier",
+        choices=["Hot", "Cool", "Cold", "Archive"],
+        default=None,
+        help="Explicit Azure Blob access tier override.",
+    )
+    parser.add_argument("--azure-encryption-scope", default=None, help="Azure server-side CMK encryption scope name.")
+    parser.add_argument("--azure-ca-bundle", default=None, help="Custom CA bundle path for Azure Blob HTTPS.")
+    parser.add_argument("--azure-insecure", action="store_true", help="Disable TLS verification for Azure endpoint.")
 
 
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
@@ -1039,15 +1105,26 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
 
     p_dlifecycle = data_sub.add_parser(
         "lifecycle-policy",
-        help="Generate AWS S3 PutBucketLifecycleConfiguration JSON from configured retention.tiers.",
+        help="Generate AWS S3 or Azure Blob Lifecycle Management policy JSON from configured retention.tiers.",
     )
     p_dlifecycle.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
-    p_dlifecycle.add_argument("--target-prefix", default=None, help="Optional S3 key prefix filter.")
+    p_dlifecycle.add_argument(
+        "--provider",
+        choices=["aws", "azure"],
+        default="aws",
+        help="Cloud lifecycle policy dialect (default: aws).",
+    )
+    p_dlifecycle.add_argument("--target-prefix", default=None, help="Optional key prefix filter.")
+    p_dlifecycle.add_argument(
+        "--azure-container",
+        default=None,
+        help="Azure Blob container name when --provider azure is selected (default: target.container or 'backups').",
+    )
     p_dlifecycle.add_argument(
         "--abort-multipart-days",
         type=int,
         default=7,
-        help="Days after initiation to abort incomplete multipart uploads (default: 7).",
+        help="Days after initiation to abort incomplete S3 multipart uploads (default: 7).",
     )
     p_dlifecycle.add_argument("--output", default=None, help="Write JSON policy to file instead of stdout.")
     p_dlifecycle.set_defaults(handler=_cmd_data_lifecycle_policy)
