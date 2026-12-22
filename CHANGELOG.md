@@ -8,6 +8,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commitizen (`cz c
 
 ## [Unreleased]
 
+### Added
+
+- Backup, restore, and disaster recovery architecture ADR (`docs/architecture/backup-and-dr.md`) (#139).
+- Persistent `FUSEKI_BACKUPS` symlink (`$FUSEKI_BASE/backups -> /fuseki/data/backups`) in `entrypoint.sh` for
+  `--read-only` rootfs compatibility and dedicated least-privilege `backup_user` role (`backup = gsp:read` on `/*/get`
+  only) with fail-closed startup guard (#140).
+- Core Python streaming backup & atomic cold/live restore engine (`src/perfectly_good_fuseki/backup/`, CLI
+  `pgfuseki data backup|list|verify|restore`, standalone `python -m perfectly_good_fuseki.backup`) with strict
+  fail-closed YAML/TOML/env/CLI config, secret references (`env://`, `file://`), unified GFS `retention.tiers`,
+  Python 3.14 stdlib `compression.zstd`, dual SHA-256 JSON manifests (`schema_version: 1`), atomic `filesystem` target,
+  atomic `--mode cold` restore (`tdb2.tdbloader` + `jena.textindexer`), and opt-in `--mode live` restore (#141).
+- AWS S3 (and S3-compatible) `S3BackupTarget` adapter (`pip install 'perfectly-good-fuseki[s3]'`, optional `boto3>=1.35`)
+  with strictly write-only backup posture, bounded-memory streaming multipart uploads, GFS tier tagging, SSE
+  (`AES256` / `aws:kms`), S3 Object Lock WORM (`COMPLIANCE` / `GOVERNANCE` + `RetainUntilDate`), and automated
+  end-to-end DR drills against `motoserver/moto` (#142).
+- Local-first Python dev/test dependency version & `uv.lock` drift preflight warnings (`tests/dep_check.py`),
+  pinned multi-arch `MOTO_VERSION=5.2.7` in `ci-tools.env` with local-first `moto_image` fixture, and local-first
+  `hadolint`/`trivy` checks in `.github/workflows/ci.yml` (#148).
+- Opt-in non-WORM GFS retention pruning (`pgfuseki data prune`, enforcing `min_keep_per_dataset >= 1` safety floor and
+  `--dry-run`) and generated AWS S3 `PutBucketLifecycleConfiguration` JSON (`pgfuseki data lifecycle-policy`) driven
+  from the unified `retention.tiers` schema (#33).
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

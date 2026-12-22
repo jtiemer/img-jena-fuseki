@@ -190,6 +190,23 @@ class FilesystemBackupTarget:
         entries.sort(key=lambda e: (e.manifest.created_at_dt, e.manifest_key), reverse=True)
         return entries
 
+    def delete_object(self, key: str) -> None:
+        """Delete a single object from the local filesystem target and prune empty parent dirs."""
+        target_path = self._resolve_path(key)
+        try:
+            if target_path.exists():
+                target_path.unlink()
+        except OSError as exc:
+            raise TargetError(f"failed to delete backup object {key!r} ({target_path}): {exc}") from exc
+
+        parent = target_path.parent
+        while parent != self._root:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
 
 def create_target(cfg: TargetConfig) -> BackupTarget:
     """Instantiate the configured `BackupTarget` adapter."""

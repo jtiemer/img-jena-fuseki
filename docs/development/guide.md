@@ -16,7 +16,7 @@ Guidelines for developing and contributing to this repository.
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `src/` | Repo-local Python dev CLI (`uv run pgfuseki`) and operational helpers (`perfectly_good_fuseki`) |
-| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_backup_core.py`, `test_backup_s3.py`, `test_image.py`, `test_dev_cli.py`, `test_jena.py`, `test_ephemeral.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
+| `tests/` | Offline unit/smoke `pytest` suite (`test_smoke.py`, `test_cli_core.py`, `test_backup_core.py`, `test_backup_s3.py`, `test_backup_retention.py`, `test_dep_check.py`, `test_image.py`, `test_dev_cli.py`, `test_jena.py`, `test_ephemeral.py`), container integration suite (`test_integration.py`), and capability registry (`capabilities.yaml`) |
 | `docs/` | Architecture overview, development guide, operations guide, runbook, roadmap |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 
