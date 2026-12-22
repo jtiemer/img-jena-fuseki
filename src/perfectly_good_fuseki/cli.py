@@ -10,6 +10,21 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from perfectly_good_fuseki.auth import DEFAULT_SHIRO1_ITERATIONS, format_shiro_user_entry, shiro1_sha256_hash
+from perfectly_good_fuseki.backup import (
+    BackupConfigError,
+    BackupSourceError,
+    IntegrityError,
+    ManifestError,
+    PipelineError,
+    RestoreError,
+    SecretRef,
+    TargetError,
+    list_backups,
+    load_backup_config,
+    run_backup,
+    run_restore,
+    verify_backup,
+)
 from perfectly_good_fuseki.common import (
     DEFAULT_HEALTH_ENDPOINT,
     DEFAULT_HOST,
@@ -173,6 +188,215 @@ def _cmd_data_compact(args: argparse.Namespace) -> int:
     return data_compact(dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
 
 
+def _backup_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
+    overrides: dict[str, object] = {}
+    for attr, key in (
+        ("source_mode", "source_mode"),
+        ("url", "url"),
+        ("username", "username"),
+        ("password_ref", "password_ref"),
+        ("admin_username", "admin_username"),
+        ("admin_password_ref", "admin_password_ref"),
+        ("timeout", "timeout_seconds"),
+        ("ca_bundle", "ca_bundle"),
+        ("volume", "data_volume"),
+        ("data_dir", "data_dir"),
+        ("image", "image"),
+        ("config_dir", "config_dir"),
+        ("compression", "compression"),
+        ("compression_level", "compression_level"),
+        ("target_dir", "target_dir"),
+        ("target_prefix", "target_prefix"),
+        ("log_format", "log_format"),
+    ):
+        val = getattr(args, attr, None)
+        if val is not None:
+            overrides[key] = val
+    ds_val = getattr(args, "dataset", None)
+    if ds_val:
+        overrides["datasets"] = [ds_val] if isinstance(ds_val, str) else list(ds_val)
+    if getattr(args, "all_datasets", False):
+        overrides["all_datasets"] = True
+    if getattr(args, "insecure", False):
+        overrides["verify_tls"] = False
+    return overrides
+
+
+def _resolve_dev_backup_defaults(
+    *,
+    use_dev: bool,
+    runtime: str | None,
+    dry_run: bool,
+) -> tuple[str | None, str | None, str | None, Path | None]:
+    if not use_dev:
+        return None, None, None, None
+    from perfectly_good_fuseki.dev import load_dev_config, resolve_dev_image
+
+    dev_cfg = load_dev_config()
+    image_ref = resolve_dev_image(dev_cfg, runtime=runtime, dry_run=dry_run)
+    return dev_cfg.container_name, dev_cfg.data_volume, image_ref, Path(dev_cfg.config_volume)
+
+
+def _cmd_data_backup(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        _, dev_vol, dev_img, dev_cfg_dir = _resolve_dev_backup_defaults(
+            use_dev=bool(args.dev),
+            runtime=args.runtime,
+            dry_run=args.dry_run,
+        )
+        if args.dev:
+            overrides = _backup_cli_overrides(args)
+            if dev_vol and not overrides.get("data_volume") and not overrides.get("data_dir"):
+                overrides["data_volume"] = dev_vol
+            if dev_img and not overrides.get("image"):
+                overrides["image"] = dev_img
+            if dev_cfg_dir and not overrides.get("config_dir"):
+                overrides["config_dir"] = dev_cfg_dir
+            cfg = load_backup_config(
+                config_path=Path(args.config) if args.config else None,
+                cli_overrides=overrides,
+            )
+        results = run_backup(
+            cfg,
+            explicit_tier=args.tier,
+            runtime=args.runtime,
+            image=args.image or dev_img,
+            dry_run=args.dry_run,
+        )
+    except (BackupConfigError, BackupSourceError, PipelineError, ManifestError, TargetError) as exc:
+        die(str(exc))
+
+    if args.json:
+        print(json.dumps([r.as_dict() for r in results], indent=2))
+    else:
+        prefix = f"{dim('[dry-run]')} " if args.dry_run else ""
+        for res in results:
+            m = res.manifest
+            print(
+                f"{prefix}{green('Backed up')} dataset={cyan(res.dataset)} tier={yellow(m.tier)} "
+                f"quads={m.quad_count} bytes={m.plaintext_bytes}->{m.payload_bytes} "
+                f"key={dim(res.payload_key)}"
+            )
+    return 0
+
+
+def _cmd_data_list(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        entries = list_backups(cfg, dataset=args.dataset)
+    except (BackupConfigError, ManifestError, TargetError) as exc:
+        die(str(exc))
+
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "manifest_key": e.manifest_key,
+                        "payload_key": e.payload_key,
+                        "manifest": e.manifest.as_dict(),
+                    }
+                    for e in entries
+                ],
+                indent=2,
+            )
+        )
+    elif not entries:
+        print("No backups found.")
+    else:
+        for entry in entries:
+            m = entry.manifest
+            print(
+                f"{cyan(m.created_at)}  dataset={bold(m.dataset)}  tier={yellow(m.tier):<8}  "
+                f"quads={m.quad_count}  {m.compression}({m.payload_bytes}B)  {dim(entry.manifest_key)}"
+            )
+    return 0
+
+
+def _cmd_data_verify(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        res = verify_backup(cfg, manifest_key=args.manifest, dataset=args.dataset)
+    except (BackupConfigError, IntegrityError, PipelineError, ManifestError, TargetError) as exc:
+        die(str(exc))
+
+    if args.json:
+        print(json.dumps(res.as_dict(), indent=2))
+    else:
+        print(
+            f"{green('Verified')} {cyan(res.manifest_key)} "
+            f"(dataset={res.manifest.dataset}, quads={res.manifest.quad_count}, "
+            f"sha256={dim(res.stats.plaintext_sha256[:16])}...)"
+        )
+    return 0
+
+
+def _cmd_data_restore(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_backup_config(
+            config_path=Path(args.config) if args.config else None,
+            cli_overrides=_backup_cli_overrides(args),
+        )
+        dev_container, dev_vol, dev_img, dev_cfg_dir = _resolve_dev_backup_defaults(
+            use_dev=bool(args.dev),
+            runtime=args.runtime,
+            dry_run=args.dry_run,
+        )
+        live_pw_ref = (
+            SecretRef.parse(args.password_ref, allow_direct=False, field_name="--password-ref")
+            if args.password_ref
+            else None
+        )
+        res = run_restore(
+            cfg,
+            manifest_key=args.manifest,
+            dataset=args.dataset,
+            target_dataset=args.target_dataset,
+            mode=args.mode,
+            allow_stale_lucene=bool(args.allow_stale_lucene),
+            data_volume=args.volume or dev_vol,
+            data_dir=Path(args.data_dir) if args.data_dir else None,
+            config_dir=Path(args.config_dir) if args.config_dir else dev_cfg_dir,
+            container_name=args.container or dev_container,
+            image=args.image or dev_img,
+            live_username=args.username,
+            live_password_ref=live_pw_ref,
+            runtime=args.runtime,
+            dry_run=args.dry_run,
+        )
+    except (
+        BackupConfigError,
+        BackupSourceError,
+        IntegrityError,
+        PipelineError,
+        ManifestError,
+        TargetError,
+        RestoreError,
+    ) as exc:
+        die(str(exc))
+
+    if args.json:
+        print(json.dumps(res.as_dict(), indent=2))
+    else:
+        prefix = f"{dim('[dry-run]')} " if res.dry_run else ""
+        lucene_note = "lucene=rebuilt" if res.lucene_rebuilt else "lucene=not-rebuilt"
+        print(
+            f"{prefix}{green('Restored')} ({res.mode}) {cyan(res.source_dataset)}->{cyan(res.target_dataset)} "
+            f"bytes={res.stats.plaintext_bytes} {lucene_note} from {dim(res.manifest_key)}"
+        )
+    return 0
+
+
 def _cmd_jena_check(args: argparse.Namespace) -> int:
     repo_root = find_repo_root()
     result = check_jena_status(repo_root, timeout=args.timeout, write_cache=True)
@@ -289,7 +513,7 @@ def format_overview_help(*, collision: Path | None = None) -> str:
         ("jena", "Check upstream Apache Jena/Fuseki releases & OSV advisories, or bump pin"),
         ("image", "Build, prune, or resolve container images"),
         ("dev", "Manage the persistent local development Fuseki container"),
-        ("data", "Run lock-safe offline Apache Jena TDB2 CLI tools (query, load, compact)"),
+        ("data", "Run TDB2 offline CLI tools and streaming backup, verify, list, & restore"),
         ("help", "Show this overview or detailed help for a command (`pgf help <command>`)"),
     ]
     command_lines = [f"  {cyan(f'{name:<10}')}{desc}" for name, desc in commands]
@@ -484,8 +708,8 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dlogs.add_argument("-f", "--follow", action="store_true", help="Follow log output.")
     p_dlogs.set_defaults(handler=_cmd_dev_logs)
 
-    # data (lock-safe offline TDB2 CLI wrappers)
-    p_data = subparsers.add_parser("data", help="Lock-safe offline Apache Jena TDB2 CLI wrappers for dev volume.")
+    # data (offline TDB2 CLI wrappers + streaming backup/restore engine)
+    p_data = subparsers.add_parser("data", help="Offline TDB2 CLI tools and streaming backup/restore engine.")
     p_data.set_defaults(handler=_make_group_help_handler(p_data))
     data_sub = p_data.add_subparsers(dest="data_command")
     command_parsers["data"] = p_data
@@ -509,6 +733,135 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dcompact.add_argument("--tag", default=None, help="Optional image tag override.")
     p_dcompact.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     p_dcompact.set_defaults(handler=_cmd_data_compact)
+
+    p_dbackup = data_sub.add_parser(
+        "backup",
+        help="Stream an MVCC-consistent N-Quads backup with zstd/gzip compression and dual SHA-256 manifest.",
+    )
+    p_dbackup.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    p_dbackup.add_argument(
+        "--source",
+        dest="source_mode",
+        choices=["http-stream", "admin-api", "offline-tdb2"],
+        default=None,
+        help="Backup source mode (default: http-stream).",
+    )
+    p_dbackup.add_argument("--url", default=None, help="Fuseki base URL (default: http://127.0.0.1:3030).")
+    p_dbackup.add_argument(
+        "--dataset",
+        action="append",
+        default=None,
+        help="Dataset name to back up (repeatable; default: default).",
+    )
+    p_dbackup.add_argument(
+        "--all-datasets",
+        action="store_true",
+        help="Discover all datasets via GET /$/datasets (requires admin credentials).",
+    )
+    p_dbackup.add_argument("--username", default=None, help="HTTP Basic username (default: backup_user).")
+    p_dbackup.add_argument(
+        "--password-ref",
+        default=None,
+        help="Secret reference for HTTP password (env://VAR or file:///path).",
+    )
+    p_dbackup.add_argument("--admin-username", default=None, help="Admin username for --all-datasets / admin-api.")
+    p_dbackup.add_argument(
+        "--admin-password-ref",
+        default=None,
+        help="Secret reference for admin password (env://VAR or file:///path).",
+    )
+    p_dbackup.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
+    p_dbackup.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    p_dbackup.add_argument("--compression", choices=["zstd", "gzip", "none"], default=None, help="Compression codec.")
+    p_dbackup.add_argument(
+        "--compression-level", type=int, default=None, help="Compression level (zstd 1-19, gzip 1-9)."
+    )
+    p_dbackup.add_argument("--tier", default=None, help="Explicit retention tier override (e.g. daily, weekly).")
+    p_dbackup.add_argument("--volume", default=None, help="Container data volume (for offline-tdb2 / admin-api).")
+    p_dbackup.add_argument("--data-dir", default=None, help="Host data directory (for offline-tdb2 / admin-api).")
+    p_dbackup.add_argument("--image", default=None, help="Container image for offline-tdb2 / admin-api volume reads.")
+    p_dbackup.add_argument("--dev", action="store_true", help="Bind default local dev container volume & image.")
+    p_dbackup.add_argument("--timeout", type=float, default=None, help="HTTP read timeout in seconds.")
+    p_dbackup.add_argument("--ca-bundle", default=None, help="Custom CA certificate bundle path for HTTPS.")
+    p_dbackup.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification.")
+    p_dbackup.add_argument(
+        "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
+    )
+    p_dbackup.add_argument("--json", action="store_true", help="Emit structured JSON summary on stdout.")
+    p_dbackup.add_argument("--dry-run", action="store_true", help="Compute keys/tiers without streaming or writing.")
+    p_dbackup.set_defaults(handler=_cmd_data_backup)
+
+    p_dlist = data_sub.add_parser("list", help="List available backup manifests in the configured target.")
+    p_dlist.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    p_dlist.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
+    p_dlist.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    p_dlist.add_argument("--dataset", default=None, help="Filter backups by dataset name.")
+    p_dlist.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_dlist.set_defaults(handler=_cmd_data_list)
+
+    p_dverify = data_sub.add_parser("verify", help="Verify a backup's dual SHA-256 digests and decompression stream.")
+    p_dverify.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    p_dverify.add_argument("--manifest", default=None, help="Explicit manifest key to verify (default: latest).")
+    p_dverify.add_argument("--dataset", default=None, help="Dataset name when verifying the latest backup.")
+    p_dverify.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
+    p_dverify.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    p_dverify.add_argument(
+        "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
+    )
+    p_dverify.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_dverify.set_defaults(handler=_cmd_data_verify)
+
+    p_drestore = data_sub.add_parser(
+        "restore",
+        help="Verify and restore a dataset backup via atomic --mode cold (default) or opt-in --mode live.",
+    )
+    p_drestore.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
+    p_drestore.add_argument("--manifest", default=None, help="Explicit manifest key to restore (default: latest).")
+    p_drestore.add_argument("--dataset", default=None, help="Source dataset name when resolving the latest backup.")
+    p_drestore.add_argument(
+        "--target-dataset", default=None, help="Target dataset name override (default: manifest dataset)."
+    )
+    p_drestore.add_argument(
+        "--mode",
+        choices=["cold", "live"],
+        default="cold",
+        help="Restore mode: atomic offline cold (tdb2.tdbloader + jena.textindexer, default) or live HTTP PUT.",
+    )
+    p_drestore.add_argument(
+        "--allow-stale-lucene",
+        action="store_true",
+        help="Required acknowledgement for --mode live because PUT /{dataset}/data does not clear Lucene.",
+    )
+    p_drestore.add_argument("--target-dir", default=None, help="Filesystem backup directory (default: ./backups).")
+    p_drestore.add_argument("--target-prefix", default=None, help="Optional object key prefix inside target.")
+    p_drestore.add_argument("--volume", default=None, help="Target container volume for --mode cold.")
+    p_drestore.add_argument("--data-dir", default=None, help="Target host data directory for --mode cold.")
+    p_drestore.add_argument("--config-dir", default=None, help="Host config directory containing config.ttl.")
+    p_drestore.add_argument(
+        "--container", default=None, help="Running Fuseki container to stop/restart during cold restore."
+    )
+    p_drestore.add_argument("--image", default=None, help="pgfuseki container image for --mode cold.")
+    p_drestore.add_argument(
+        "--dev", action="store_true", help="Target the local dev container, volume, config, & image."
+    )
+    p_drestore.add_argument("--url", default=None, help="Fuseki base URL for --mode live.")
+    p_drestore.add_argument("--username", default=None, help="HTTP Basic username for --mode live (rw_user/admin).")
+    p_drestore.add_argument(
+        "--password-ref",
+        default=None,
+        help="Secret reference for --mode live password (env://VAR or file:///path).",
+    )
+    p_drestore.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds for --mode live.")
+    p_drestore.add_argument("--ca-bundle", default=None, help="Custom CA certificate bundle path for HTTPS.")
+    p_drestore.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification.")
+    p_drestore.add_argument(
+        "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
+    )
+    p_drestore.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_drestore.add_argument(
+        "--dry-run", action="store_true", help="Verify backup and print restore plan without mutating."
+    )
+    p_drestore.set_defaults(handler=_cmd_data_restore)
 
     # jena (pinned FUSEKI_VERSION check & bump)
     p_jena = subparsers.add_parser("jena", help="Check and bump pinned Apache Jena / Fuseki version and checksums.")
