@@ -16,7 +16,8 @@ Enterprise disaster recovery requires:
 2. **Ransomware / crypto-trojan immunity** (compromise of Fuseki or the backup runner must not allow deleting or
    overwriting historical backups).
 3. **Zero data leakage & least privilege** (no cloud SDKs or cloud credentials inside the Fuseki runtime container;
-   no plaintext staging spills onto RAM `tmpfs` or shared disks).
+   backups stream in-flight without staging, and cold restores write verified N-Quads only to a private `0700`/`0600`
+   host temporary directory before bulk-loading into TDB2).
 4. **Dataset-scoped backups and deterministic restores** (including guaranteed Lucene index consistency).
 5. **High configurability** (declarative schema + env/CLI overrides for both local dev and cloud CronJob/sidecar
    templates) and **100% open-source local/CI cloud emulation** (zero accounts or vendor tokens required).
@@ -84,7 +85,7 @@ All assumptions were verified empirically against `localhost/pgfuseki:0.2.0-test
 ## Architecture Decisions
 
 ### 1. External Backup Runner (Keep `pgfuseki` Lean & Credential-Free)
-- Cloud SDKs (`boto3`, future Azure SDK), backup orchestration, and cloud credentials **never** live inside the
+- Cloud SDKs (`boto3`, `azure-storage-blob`, `azure-identity`), backup orchestration, and cloud credentials **never** live inside the
   `pgfuseki` container image.
 - The backup/restore engine ships as a modular Python runner usable both locally (`pgf data backup|restore`) and in
   standalone production CronJob/sidecar templates ([#91](https://github.com/jtiemer/perfectly-good-fuseki/issues/91)), receiving minimal credentials injected at startup from the
@@ -96,13 +97,13 @@ All assumptions were verified empirically against `localhost/pgfuseki:0.2.0-test
   Object Lock `RetainUntilDate` or tier tags, stages temp files locally, and violates non-privileged container
   hardening).
 
-### 2. Streaming Pipeline & Manifest Format (Encryption-Ready from Day 1)
+### 2. Streaming Pipeline & Manifest Format
 ```text
 Source (http-stream | admin-api | offline-tdb2)
   -> Transform: Compress (zstd via stdlib compression.zstd, level 1-19 | gzip | none)
-  -> Transform: Encrypt (Phase 1: none; Phase 2 plug-in: age/X25519 or AWS KMS encrypt-only)
+  -> Transform: Encrypt (none | x25519 hybrid | aws-kms encrypt-only streaming AEAD)
   -> Integrity: Dual SHA-256 (plaintext N-Quads + stored payload) + quad count
-  -> Target(s): Pluggable BackupTarget adapter (filesystem | s3 | future azure-blob)
+  -> Target(s): Pluggable BackupTarget adapter (filesystem | s3 | azure-blob)
 ```
 
 Every backup writes a companion JSON manifest (`<backup-key>.manifest.json`):
@@ -129,8 +130,8 @@ Every backup writes a companion JSON manifest (`<backup-key>.manifest.json`):
   "completed_at": "2026-12-22T01:01:12Z"
 }
 ```
-Designing the manifest and transform stages up front guarantees Phase 2 client-side AEAD encryption drops in with zero
-breaking changes.
+The manifest and transform stages support optional client-side AEAD encryption (`x25519` and `aws-kms`) with full
+`schema_version: 1` compatibility.
 
 ### 3. Ransomware-Safe Tiered Retention (GFS)
 - **Split responsibility (never grant `DeleteObject` to the backup runner on cloud WORM buckets)**:
@@ -140,13 +141,15 @@ breaking changes.
     both the S3 Object Lock `RetainUntilDate` (`COMPLIANCE` or `GOVERNANCE`) and object tags (`tier=<tier>`).
   - **S3 Lifecycle Rules** automatically expire unlocked versions after retention elapses.
   - Client-side `prune` exists strictly as an explicit opt-in command for non-WORM targets (e.g., local filesystem).
-- Until Phase 2 client-side encryption lands, production S3 buckets should enforce **TLS in transit**, **SSE-S3 /
-  SSE-KMS**, and restrict `s3:GetObject` strictly to the break-glass restore IAM role.
+- Alongside optional client-side AEAD encryption (`x25519` or `aws-kms`), production S3 and Azure Blob buckets should
+  enforce **TLS in transit**, **server-side encryption** (`SSE-S3`/`SSE-KMS` or Azure CMK), and restrict read/decrypt
+  permissions strictly to the break-glass restore role.
 
 ### 4. Dataset-Scoped Restore Modes
 - **`--mode cold` (default & recommended)**:
-  1. Download payload + manifest from target (`s3` or `filesystem`).
-  2. Verify `payload_sha256`, decrypt (when enabled), decompress (`zstd`/`gzip`), verify `plaintext_sha256`.
+  1. Download payload + manifest from target (`s3`, `azure-blob`, or `filesystem`).
+  2. Verify `payload_sha256`, decrypt (when enabled), decompress (`zstd`/`gzip`), verify `plaintext_sha256` while
+     writing to a private `0700`/`0600` host temporary staging file.
   3. Load into a clean staging directory on the target volume via offline `tdb2.tdbloader` (stopped container or fresh
      volume).
   4. Rebuild Lucene deterministically via `jena.textindexer --desc=...`.

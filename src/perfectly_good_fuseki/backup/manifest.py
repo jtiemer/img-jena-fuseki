@@ -62,8 +62,9 @@ def build_payload_key(
     prefix: str = "",
     encryption: EncryptionKind = "none",
     source_host: str | None = None,
+    run_id: str | None = None,
 ) -> str:
-    """Construct a deterministic, date-partitioned object key for a dataset backup."""
+    """Construct a date-partitioned object key for a dataset backup (optionally suffixed with `run_id`)."""
     ds = validate_dataset_name(dataset)
     utc_dt = created_at.astimezone(UTC)
     stamp = utc_dt.strftime("%Y%m%dT%H%M%SZ")
@@ -71,7 +72,13 @@ def build_payload_key(
     if encryption != "none":
         ext = f"{ext}.enc"
     host_part = f"_{source_host}" if source_host else ""
-    rel = f"{ds}/{utc_dt:%Y}/{utc_dt:%m}/{utc_dt:%d}/{ds}{host_part}_{stamp}_{tier}{ext}"
+    run_part = ""
+    if run_id is not None:
+        cleaned_run_id = run_id.strip()
+        if not cleaned_run_id or not SAFE_KEY_SEGMENT_RE.fullmatch(cleaned_run_id):
+            raise ManifestError(f"unsafe run_id: {run_id!r}")
+        run_part = f"_{cleaned_run_id}"
+    rel = f"{ds}/{utc_dt:%Y}/{utc_dt:%m}/{utc_dt:%d}/{ds}{host_part}_{stamp}_{tier}{run_part}{ext}"
     clean_prefix = validate_prefix(prefix)
     full = f"{clean_prefix}/{rel}" if clean_prefix else rel
     return sanitize_object_key(full)

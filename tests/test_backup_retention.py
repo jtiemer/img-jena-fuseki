@@ -177,3 +177,127 @@ def test_cli_data_prune_and_lifecycle_policy(tmp_path: Path, capsys: pytest.Capt
     written = json.loads(out_file.read_text(encoding="utf-8"))
     assert len(written["Rules"]) == 5  # 1 multipart abort + 4 default GFS tiers
     assert written["Rules"][0]["Filter"] == {"Prefix": "cluster-a/"}
+
+
+def test_prune_excludes_missing_or_truncated_payloads_from_safety_floor(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    target = FilesystemBackupTarget(tmp_path, prefix="prod")
+    retention = RetentionConfig(
+        timezone="UTC",
+        min_keep_per_dataset=1,
+        tiers=(RetentionTier(name="daily", match="always", retain_days=7, keep_count=1),),
+    )
+    cfg = BackupConfig(
+        retention=retention,
+        target=FilesystemTargetConfig(path=tmp_path, prefix="prod"),
+    )
+
+    # Oldest valid backup (20 days old -> expired by age, MUST be preserved by floor when newer backups are broken).
+    valid_pkey, valid_mkey = _seed_fs_backup(
+        target, dataset="default", tier="daily", created_at=now - timedelta(days=20)
+    )
+    # Newer backup whose payload was deleted from disk.
+    missing_pkey, missing_mkey = _seed_fs_backup(
+        target, dataset="default", tier="daily", created_at=now - timedelta(days=1)
+    )
+    target.delete_object(missing_pkey)
+    # Newer backup whose payload was truncated on disk.
+    trunc_pkey, trunc_mkey = _seed_fs_backup(
+        target, dataset="default", tier="daily", created_at=now - timedelta(days=2)
+    )
+    (tmp_path / trunc_pkey).write_bytes(b"short")
+
+    res = prune_backups(cfg, now=now, dry_run=False)
+    assert len(res.pruned) == 0
+    reasons = {d.entry.manifest_key: d.reason for d in res.kept}
+    assert reasons[valid_mkey] == "min_keep_per_dataset_floor"
+    assert reasons[missing_mkey] == "unusable_payload_excluded_from_floor"
+    assert reasons[trunc_mkey] == "unusable_payload_excluded_from_floor"
+    assert (tmp_path / valid_pkey).is_file()
+
+
+def test_prune_verify_flag_excludes_corrupted_same_size_payload_from_floor(tmp_path: Path) -> None:
+    from perfectly_good_fuseki.backup.pipeline import StreamingBackupEncoder
+
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    target = FilesystemBackupTarget(tmp_path)
+    retention = RetentionConfig(
+        timezone="UTC",
+        min_keep_per_dataset=1,
+        tiers=(RetentionTier(name="daily", match="always", retain_days=7, keep_count=1),),
+    )
+    cfg = BackupConfig(retention=retention, target=FilesystemTargetConfig(path=tmp_path))
+
+    def _seed_real(created_at: datetime, nq: bytes) -> tuple[str, str]:
+        enc = StreamingBackupEncoder(cfg.pipeline)
+        payload = b"".join(enc.encode([nq]))
+        stats = enc.stats
+        pkey = build_payload_key("default", created_at, "daily", "zstd")
+        mkey = manifest_key_for_payload(pkey)
+        target.put_bytes(
+            pkey, payload, PutObjectMetadata(content_type="application/zstd", tier="daily", dataset="default")
+        )
+        m = BackupManifest(
+            schema_version=MANIFEST_SCHEMA_VERSION,
+            dataset="default",
+            created_at=format_utc_iso(created_at),
+            tier="daily",
+            source_mode="http-stream",
+            format="n-quads",
+            compression="zstd",
+            compression_level=6,
+            encryption="none",
+            plaintext_sha256=stats.plaintext_sha256,
+            payload_sha256=stats.payload_sha256,
+            plaintext_bytes=stats.plaintext_bytes,
+            payload_bytes=stats.payload_bytes,
+            quad_count=stats.quad_count,
+            fuseki_version="6.4.0",
+            retain_until=format_utc_iso(created_at + timedelta(days=7)),
+            payload_key=pkey,
+        )
+        target.put_bytes(
+            mkey,
+            m.to_json_bytes(),
+            PutObjectMetadata(content_type="application/json", tier="daily", dataset="default"),
+        )
+        return pkey, mkey
+
+    old_pkey, old_mkey = _seed_real(now - timedelta(days=30), b'<http://ex/1> <http://ex/p> "good" .\n')
+    bad_pkey, bad_mkey = _seed_real(now - timedelta(days=1), b'<http://ex/2> <http://ex/p> "flip" .\n')
+    # Flip bytes in-place preserving exact payload byte size (only `--verify` catches bit-rot).
+    raw_bad = bytearray((tmp_path / bad_pkey).read_bytes())
+    raw_bad[-1] ^= 0xFF
+    (tmp_path / bad_pkey).write_bytes(bytes(raw_bad))
+
+    res = prune_backups(cfg, now=now, dry_run=False, verify=True)
+    assert len(res.pruned) == 0
+    reasons = {d.entry.manifest_key: d.reason for d in res.kept}
+    assert reasons[old_mkey] == "min_keep_per_dataset_floor"
+    assert reasons[bad_mkey] == "unusable_payload_excluded_from_floor"
+    assert (tmp_path / old_pkey).is_file()
+
+
+def test_prune_scopes_safety_floor_independently_per_prefix(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    target_a = FilesystemBackupTarget(tmp_path, prefix="cluster-a")
+    target_b = FilesystemBackupTarget(tmp_path, prefix="cluster-b")
+    # Both prefixes have expired backups for dataset "default".
+    _seed_fs_backup(target_a, dataset="default", tier="daily", created_at=now - timedelta(days=10))
+    _seed_fs_backup(target_b, dataset="default", tier="daily", created_at=now - timedelta(days=20))
+    _seed_fs_backup(target_b, dataset="default", tier="daily", created_at=now - timedelta(days=30))
+
+    # Pruning at root with min_keep_per_dataset=1 MUST preserve 1 backup in cluster-a AND 1 in cluster-b!
+    cfg_root = BackupConfig(
+        retention=RetentionConfig(
+            timezone="UTC",
+            min_keep_per_dataset=1,
+            tiers=(RetentionTier(name="daily", match="always", retain_days=7, keep_count=1),),
+        ),
+        target=FilesystemTargetConfig(path=tmp_path, prefix=""),
+    )
+    res = prune_backups(cfg_root, now=now, dry_run=False)
+    assert len(res.pruned) == 1
+    assert res.pruned[0].entry.manifest_key.startswith("cluster-b/")
+    assert len(list_backups(BackupConfig(target=FilesystemTargetConfig(path=tmp_path, prefix="cluster-a")))) == 1
+    assert len(list_backups(BackupConfig(target=FilesystemTargetConfig(path=tmp_path, prefix="cluster-b")))) == 1

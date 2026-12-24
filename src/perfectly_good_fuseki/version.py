@@ -3,6 +3,7 @@
 import re
 import subprocess
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +12,48 @@ from perfectly_good_fuseki.common import DEFAULT_IMAGE_NAME
 from perfectly_good_fuseki.style import bold, cyan, dim, green, yellow
 
 _GIT_DESCRIBE_RE = re.compile(r"^(?P<tag>.+)-(?P<distance>\d+)-g(?P<commit>[0-9a-fA-F]+)$")
+_SEMVER_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<pre>-.+)?$")
+
+
+def compute_release_floating_tags(version: str, existing_tags: Iterable[str] = ()) -> list[str]:
+    """Compute monotonic SemVer floating container tags (`X.Y`, `X`, `latest`) for a release.
+
+    Prereleases (`X.Y.Z-...`) never move floating tags. Backport releases on older lines
+    (e.g., `0.2.2` when `0.3.0` already exists) move `:0.2` if they are the highest `0.2.*`
+    release without regressing `:latest` (or higher major tags).
+    """
+    match = _SEMVER_RE.fullmatch(version.strip())
+    if not match:
+        raise ValueError(f"invalid SemVer version: {version!r}")
+    if match.group("pre"):
+        return []
+
+    target = (int(match.group("major")), int(match.group("minor")), int(match.group("patch")))
+    stable_versions: set[tuple[int, int, int]] = {target}
+    for raw_tag in existing_tags:
+        cleaned = raw_tag.strip()
+        if cleaned.startswith("v"):
+            cleaned = cleaned[1:]
+        tag_match = _SEMVER_RE.fullmatch(cleaned)
+        if tag_match and not tag_match.group("pre"):
+            stable_versions.add(
+                (int(tag_match.group("major")), int(tag_match.group("minor")), int(tag_match.group("patch")))
+            )
+
+    floating: list[str] = []
+    same_minor = [v for v in stable_versions if v[0] == target[0] and v[1] == target[1]]
+    if target == max(same_minor):
+        floating.append(f"{target[0]}.{target[1]}")
+
+    if target[0] >= 1:
+        same_major = [v for v in stable_versions if v[0] == target[0]]
+        if target == max(same_major):
+            floating.append(str(target[0]))
+
+    if target == max(stable_versions):
+        floating.append("latest")
+
+    return floating
 
 
 @dataclass(frozen=True)

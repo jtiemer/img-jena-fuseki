@@ -4,6 +4,7 @@ import base64
 import http.server
 import io
 import json
+import re
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -607,15 +608,35 @@ def test_source_host_provenance_and_conservative_rpo_backdate(tmp_path: Path) ->
     results = run_backup(cfg, datasets=["default"], now=fixed_start, dry_run=True)
     assert len(results) == 1
     res = results[0]
-    # Filename & created_at are conservatively backdated by 1 minute (01:59:00Z) and include source_host.
+    # Filename & created_at are conservatively backdated by 1 minute (01:59:00Z), include source_host and run_id.
     assert res.manifest.source_host == "node-a-01"
     assert res.manifest.started_at == "2026-12-22T02:00:00Z"
     assert res.manifest.completed_at == "2026-12-22T02:00:00Z"
     assert res.manifest.created_at == "2026-12-22T01:59:00Z"
-    assert res.payload_key.endswith("default/2026/12/22/default_node-a-01_20261222T015900Z_daily.nq.zst")
+    assert re.search(
+        r"default/2026/12/22/default_node-a-01_20261222T015900Z_daily_[0-9a-f]{8}\.nq\.zst$",
+        res.payload_key,
+    )
 
     # Manifest JSON round-trip preserves provenance fields.
     reloaded = BackupManifest.from_json_bytes(res.manifest.to_json_bytes())
     assert reloaded.source_host == "node-a-01"
     assert reloaded.started_at == "2026-12-22T02:00:00Z"
     assert reloaded.completed_at == "2026-12-22T02:00:00Z"
+
+
+def test_same_second_backups_get_unique_keys_and_filesystem_enforces_create_only(tmp_path: Path) -> None:
+    cfg = BackupConfig(target=FilesystemTargetConfig(path=tmp_path / "bk"))
+    fixed = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
+    r1 = run_backup(cfg, datasets=["default"], now=fixed, dry_run=True)[0]
+    r2 = run_backup(cfg, datasets=["default"], now=fixed, dry_run=True)[0]
+    assert r1.payload_key != r2.payload_key
+    assert r1.manifest_key != r2.manifest_key
+
+    target = FilesystemBackupTarget(tmp_path / "bk")
+    meta = PutObjectMetadata(content_type="application/zstd", tier="daily", dataset="default")
+    key = "default/2026/12/22/fixed.nq.zst"
+    assert target.put_bytes(key, b"original-payload", meta) == 16
+    with pytest.raises(TargetError, match="already exists"):
+        target.put_bytes(key, b"overwrite-attempt", meta)
+    assert target.get_bytes(key) == b"original-payload"

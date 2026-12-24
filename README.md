@@ -120,13 +120,15 @@ Development tooling uses [`uv`](https://docs.astral.sh/uv/) and the repo-local P
 `pgf`). Running `uv sync --group dev` installs both into `.venv/bin/`; activate with `source .venv/bin/activate` to
 run `pgf` / `pgfuseki` directly without `uv run` (or run `uv run pgf ...` / `uv run pgfuseki ...`).
 
-Builds are deterministic by default: `FUSEKI_VERSION` and both Apache SHA-512 checksums are pinned in
-[fuseki-versions.env](fuseki-versions.env) (mirrored in [Dockerfile](Dockerfile), with automatic
-`archive.apache.org` fallback). `pgf image build` tags clean `v<version>` release checkouts as
-`pgfuseki:<version>` (and updates `pgfuseki:latest`), while untagged commits and dirty worktrees are tagged
-`pgfuseki:<version>-<sha>[-dirty]` without overwriting `:latest`. Check or bump the pinned Jena/Fuseki release with
-`pgf jena check` and `pgf jena bump [latest|<x.y.z>]`. Optional corporate proxy CA certificates go into `certs/` as
-PEM `.crt` files before building.
+Upstream artifacts are integrity-pinned by default: base images are pinned by multi-arch `@sha256` digest in
+[Dockerfile](Dockerfile), and `FUSEKI_VERSION` plus both Apache SHA-512 checksums are pinned in
+[fuseki-versions.env](fuseki-versions.env) (with automatic `archive.apache.org` fallback). Alpine `apk` packages
+resolve from the pinned Alpine minor release at build time so rebuilds pick up OS security updates; pin published
+images by `@sha256` digest in production for bit-for-bit reproducibility. `pgf image build` tags clean `v<version>`
+release checkouts as `pgfuseki:<version>` (and updates `pgfuseki:latest`), while untagged commits and dirty worktrees
+are tagged `pgfuseki:<version>-<sha>[-dirty]` without overwriting `:latest`. Check or bump the pinned Jena/Fuseki
+release with `pgf jena check` and `pgf jena bump [latest|<x.y.z>]`. Optional corporate proxy CA certificates go into
+`certs/` as PEM `.crt` files before building.
 
 ```bash
 uv sync --group dev

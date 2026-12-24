@@ -61,7 +61,7 @@ def test_midnight_gfs_tier_classification_uses_actual_start_time(
     assert len(results) == 1
     res = results[0]
     assert res.manifest.tier == expected_tier
-    assert f"_{expected_tier}.nq.zst" in res.payload_key
+    assert f"_{expected_tier}_" in res.payload_key and res.payload_key.endswith(".nq.zst")
     # created_at stays conservatively backdated by 1 minute relative to started_at.
     started = datetime.fromisoformat(res.manifest.started_at.replace("Z", "+00:00"))
     created = datetime.fromisoformat(res.manifest.created_at.replace("Z", "+00:00"))

@@ -74,25 +74,17 @@ flowchart LR
     end
 ```
 
-Two orthogonal, fail-closed switches govern transport behavior:
-
-| Env Var | Default | Behavior |
-|---|---|---|
-| `ENABLE_TLS` | `false` | `true` enables Jetty HTTPS on `TLS_PORT` (default `8443`), enforces TLS 1.2/1.3, and closes plaintext `:3030` (unless `TLS_ALLOW_HTTP=true` is explicitly set). |
-| `TLS_PORT` | `8443` | HTTPS listener port when `ENABLE_TLS=true`. |
-| `TLS_KEYSTORE_PATH` | *(unset)* | Path to mounted PKCS12 (`.p12`/`.pfx`) or JKS (`.jks`) keystore (`:ro`). |
-| `TLS_KEYSTORE_PASSWORD_FILE` / `TLS_KEYSTORE_PASSWORD` | *(unset)* | Keystore password (file preferred for K8s/Podman secrets). Required with `TLS_KEYSTORE_PATH`. |
-| `TLS_CERT_PATH` + `TLS_KEY_PATH` | *(unset)* | Alternative to keystore: mounted PEM certificate (or fullchain) + private key (`:ro`). Converted to an ephemeral `0600` PKCS12 in `/fuseki/run` `tmpfs` at startup via `openssl`. |
-| `TLS_CLIENT_AUTH` | `none` | Optional mTLS mode: `none`, `want`, or `need` (requires `TLS_CLIENT_CA_PATH` PEM or `TLS_TRUSTSTORE_PATH` + password). |
-| `TRUST_PROXY_HEADERS` | `false` | `true` registers Jetty `ForwardedRequestCustomizer` so `HttpServletRequest.getScheme()` / `getServerName()` / `getServerPort()` / `getRemoteAddr()` reflect upstream proxy `X-Forwarded-*` headers. |
-| `FUSEKI_JETTY_CONFIG` | `/fuseki/config/jetty.xml` | Optional user-mounted Jetty XML; if present, overrides generated `/fuseki/run/jetty.xml`. |
+Two orthogonal, fail-closed switches (`ENABLE_TLS` and `TRUST_PROXY_HEADERS`) govern transport behavior. See the
+complete environment variable reference and step-by-step recipes in
+[TLS/HTTPS, mTLS, and DMZ Reverse-Proxy Deployment Guide](../operations/tls-and-proxy.md).
 
 **Fail-closed startup invariants:**
 - `ENABLE_TLS=true` without either (`TLS_KEYSTORE_PATH` + password) or (`TLS_CERT_PATH` + `TLS_KEY_PATH`) exits non-zero.
 - Specifying both keystore and PEM inputs simultaneously exits non-zero (unambiguous configuration).
-- `TLS_CLIENT_AUTH=need|want` without `TLS_CLIENT_CA_PATH` or `TLS_TRUSTSTORE_PATH` exits non-zero.
-- `HEALTHCHECK` runs `/usr/local/bin/healthcheck.sh`, probing `https://127.0.0.1:${TLS_PORT}/$/ping` when
-  `ENABLE_TLS=true` and `http://127.0.0.1:3030/$/ping` when `ENABLE_TLS=false`.
+- `TLS_CLIENT_AUTH=need|want` without `ENABLE_TLS=true` or without `TLS_CLIENT_CA_PATH` / `TLS_TRUSTSTORE_PATH` exits non-zero.
+- `HEALTHCHECK` runs the inline `Dockerfile` healthcheck command, probing `https://127.0.0.1:${TLS_PORT:-8443}/$/ping`
+  when `ENABLE_TLS=true` (using `TLS_HEALTHCHECK_CERT_PATH` / `TLS_HEALTHCHECK_KEY_PATH` for mTLS) and
+  `http://127.0.0.1:3030/$/ping` when `ENABLE_TLS=false`.
 
 ---
 

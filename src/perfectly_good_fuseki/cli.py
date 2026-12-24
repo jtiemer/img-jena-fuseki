@@ -449,7 +449,7 @@ def _cmd_data_prune(args: argparse.Namespace) -> int:
             config_path=Path(args.config) if args.config else None,
             cli_overrides=_backup_cli_overrides(args),
         )
-        res = prune_backups(cfg, dataset=args.dataset, dry_run=bool(args.dry_run))
+        res = prune_backups(cfg, dataset=args.dataset, dry_run=bool(args.dry_run), verify=bool(args.verify))
     except (BackupConfigError, ManifestError, TargetError) as exc:
         die(str(exc))
 
@@ -1108,6 +1108,11 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dprune.add_argument("--config", default=None, help="Path to backup config file (.toml, .yaml, or .yml).")
     _add_backup_target_args(p_dprune)
     p_dprune.add_argument("--dataset", default=None, help="Optional dataset name filter.")
+    p_dprune.add_argument(
+        "--verify",
+        action="store_true",
+        help="Stream-verify payloads (SHA-256 + decompression) before counting backups toward min_keep_per_dataset.",
+    )
     p_dprune.add_argument(
         "--log-format", choices=["text", "json"], default=None, help="Diagnostic log format on stderr."
     )

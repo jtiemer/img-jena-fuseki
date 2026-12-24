@@ -1,6 +1,7 @@
 """Pluggable `BackupTarget` protocol and atomic `FilesystemBackupTarget` implementation."""
 
 import contextlib
+import errno
 import os
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping
@@ -89,7 +90,7 @@ def _fsync_directory(directory: Path) -> None:
 
 
 class FilesystemBackupTarget:
-    """Atomic filesystem backup target using temp-file + `fsync` + `os.replace`."""
+    """Create-only atomic filesystem backup target using temp-file + `fsync` + hard-link commit."""
 
     def __init__(self, root: Path, *, prefix: str = "") -> None:
         self._root = root.resolve()
@@ -119,6 +120,8 @@ class FilesystemBackupTarget:
     def put_stream(self, key: str, chunks: Iterable[bytes], metadata: PutObjectMetadata) -> int:
         _ = metadata  # Filesystem target records tier/retention inside the companion JSON manifest.
         dest = self._resolve_path(key)
+        if dest.exists():
+            raise TargetError(f"backup object already exists (create-only): {key!r} ({dest})")
         dest.parent.mkdir(parents=True, exist_ok=True)
         total = 0
         tmp_path: Path | None = None
@@ -133,10 +136,25 @@ class FilesystemBackupTarget:
                         total += len(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, dest)
-            tmp_path = None
+            try:
+                os.link(tmp_path, dest)
+            except FileExistsError as exc:
+                raise TargetError(f"backup object already exists (create-only): {key!r} ({dest})") from exc
+            except OSError as exc:
+                if exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV}:
+                    if dest.exists():
+                        raise TargetError(f"backup object already exists (create-only): {key!r} ({dest})") from exc
+                    os.replace(tmp_path, dest)
+                    tmp_path = None
+                else:
+                    raise
+            else:
+                tmp_path.unlink()
+                tmp_path = None
             _fsync_directory(dest.parent)
             return total
+        except TargetError:
+            raise
         except OSError as exc:
             raise TargetError(f"failed to write backup object {key!r} to {dest}: {exc}") from exc
         finally:
@@ -190,6 +208,16 @@ class FilesystemBackupTarget:
 
         entries.sort(key=lambda e: (e.manifest.created_at_dt, e.manifest_key), reverse=True)
         return entries
+
+    def payload_is_usable(self, entry: BackupEntry) -> bool:
+        """Return True iff the local payload exists as a regular file matching `manifest.payload_bytes`."""
+        try:
+            path = self._resolve_path(entry.payload_key)
+            if not path.is_file():
+                return False
+            return path.stat().st_size == entry.manifest.payload_bytes
+        except TargetError, OSError:
+            return False
 
     def delete_object(self, key: str) -> None:
         """Delete a single object from the local filesystem target and prune empty parent dirs."""
