@@ -158,6 +158,11 @@ def resolve_dev_image(
     )
 
 
+def _probe_host(bind_host: str) -> str:
+    """Return local loopback probe address when binding wildcard interfaces."""
+    return DEFAULT_HOST if bind_host in {"", "0.0.0.0", "::"} else bind_host  # noqa: S104 - bind wildcard check
+
+
 def build_dev_container_args(cfg: DevConfig, image_ref: str, *, port: int) -> list[str]:
     """Assemble `run` / `create` flags for the hardened read-only dev container."""
     args = [
@@ -169,7 +174,7 @@ def build_dev_container_args(cfg: DevConfig, image_ref: str, *, port: int) -> li
         "--tmpfs",
         "/tmp:mode=1777",  # noqa: S108 - container tmpfs mountpoint
         "-p",
-        f"{port}:3030",
+        f"{cfg.host}:{port}:3030",
         "-e",
         f"REQUIRE_LUCENE={cfg.require_lucene}",
         "-e",
@@ -192,12 +197,13 @@ def build_dev_container_args(cfg: DevConfig, image_ref: str, *, port: int) -> li
 
 
 def _choose_dev_port(host: str, requested_port: int) -> int:
-    state = probe_tcp_port(host, requested_port)
-    if state == "time_wait" and wait_for_port_free(host, requested_port, time_wait_timeout=15.0):
+    probe_host = _probe_host(host)
+    state = probe_tcp_port(probe_host, requested_port)
+    if state == "time_wait" and wait_for_port_free(probe_host, requested_port, time_wait_timeout=15.0):
         return requested_port
     if state == "free":
         return requested_port
-    free_port = find_free_port(host, requested_port)
+    free_port = find_free_port(probe_host, requested_port)
     if free_port != requested_port:
         print(f"[dev] Port {requested_port} is in use; using {free_port} instead.", file=sys.stderr)
     return free_port
@@ -206,13 +212,14 @@ def _choose_dev_port(host: str, requested_port: int) -> int:
 def _wait_health_or_warn(cfg: DevConfig, port: int, *, wait: bool, timeout: float = 40.0) -> None:
     if not wait:
         return
-    stamp = wait_for_healthy(cfg.host, port, path=cfg.health_endpoint, timeout=timeout)
+    probe_host = _probe_host(cfg.host)
+    stamp = wait_for_healthy(probe_host, port, path=cfg.health_endpoint, timeout=timeout)
     if stamp is not None:
-        print(f"[dev] {status_badge('healthy')} http://{cfg.host}:{port}{cfg.health_endpoint} ({stamp})")
+        print(f"[dev] {status_badge('healthy')} http://{probe_host}:{port}{cfg.health_endpoint} ({stamp})")
     else:
         die(
             f"container '{cfg.container_name}' did not become healthy on "
-            f"http://{cfg.host}:{port}{cfg.health_endpoint} within {timeout:.0f}s"
+            f"http://{probe_host}:{port}{cfg.health_endpoint} within {timeout:.0f}s"
         )
 
 
@@ -397,7 +404,7 @@ def dev_status(*, as_json: bool = False, runtime: str | None = None) -> int:
         image_ref = str(info.get("ImageName") or (info.get("Config") or {}).get("Image") or "")
         ports = host_ports_from_info(info)
         if state_obj.get("Running"):
-            ping_ts = ping_fuseki(cfg.host, ports[0] if ports else cfg.port, path=cfg.health_endpoint)
+            ping_ts = ping_fuseki(_probe_host(cfg.host), ports[0] if ports else cfg.port, path=cfg.health_endpoint)
 
     payload: dict[str, Any] = {
         "runtime": rt,
@@ -505,23 +512,70 @@ def data_query(
     )
 
 
+_OFFLINE_LOAD_AND_REINDEX_SCRIPT = r"""set -eu
+DS="$1"
+INPUT_FILE="$2"
+TDB_DIR="/fuseki/data/${DS}"
+LUCENE_DIR="/fuseki/data/${DS}-lucene"
+CFG_TMP="/tmp/load-config.ttl"
+
+tdb2.tdbloader --loc="${TDB_DIR}" "${INPUT_FILE}"
+
+if [ -f /fuseki/config/config.ttl ]; then
+    ASM_OUT=$("${JAVA_HOME:-/custom-jre}/bin/java" \
+        -cp /fuseki/app/pgfuseki-shiro-auth.jar:/fuseki/app/fuseki-server.jar \
+        io.github.jtiemer.pgfuseki.config.AssemblerStagingTool \
+        --config /fuseki/config/config.ttl \
+        --dataset "${DS}" \
+        --tdb-dir "${TDB_DIR}" \
+        --lucene-dir "${LUCENE_DIR}" \
+        --out "${CFG_TMP}")
+    if printf '%s\n' "${ASM_OUT}" | grep -qx 'HAS_LUCENE=true'; then
+        rm -rf "${LUCENE_DIR}"
+        mkdir -p "${LUCENE_DIR}"
+        "${JAVA_HOME:-/custom-jre}/bin/java" \
+            -cp /fuseki/app/fuseki-server.jar jena.textindexer --desc="${CFG_TMP}"
+    fi
+fi
+rm -f "${CFG_TMP}"
+"""
+
+
 def data_load(
     rdf_file: Path,
     *,
     dataset: str = "default",
+    reindex: bool = True,
     tag: str | None = None,
     runtime: str | None = None,
     dry_run: bool = False,
 ) -> int:
-    """Bulk-load an RDF file into the dev TDB2 dataset via offline `tdb2.tdbloader`."""
+    """Bulk-load an RDF file via offline `tdb2.tdbloader` and rebuild Lucene when configured (#178)."""
     resolved = rdf_file.resolve()
     if not dry_run and not resolved.is_file():
         die(f"RDF input file not found: {resolved}")
     container_input = f"/import/{resolved.name}"
+    if not reindex:
+        return _run_offline_tdb2(
+            "tdb2.tdbloader",
+            [f"--loc=/fuseki/data/{dataset}", container_input],
+            extra_mounts=["-v", f"{resolved}:{container_input}:ro"],
+            tag=tag,
+            runtime=runtime,
+            dry_run=dry_run,
+        )
+
+    cfg = load_dev_config()
+    extra_mounts = [
+        "-v",
+        f"{resolved}:{container_input}:ro",
+        "-v",
+        f"{cfg.config_volume}:/fuseki/config:ro",
+    ]
     return _run_offline_tdb2(
-        "tdb2.tdbloader",
-        [f"--loc=/fuseki/data/{dataset}", container_input],
-        extra_mounts=["-v", f"{resolved}:{container_input}:ro"],
+        "sh",
+        ["-c", _OFFLINE_LOAD_AND_REINDEX_SCRIPT, "_", dataset, container_input],
+        extra_mounts=extra_mounts,
         tag=tag,
         runtime=runtime,
         dry_run=dry_run,

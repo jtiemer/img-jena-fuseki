@@ -183,3 +183,19 @@ config override, ensure the directory is readable by UID 10001:
 chmod 755 /path/to/config/dir
 chmod 644 /path/to/config/dir/*
 ```
+
+### Manual recovery after an interrupted cold restore (`.restore-prev-*`)
+
+If a host crash or filesystem error interrupts the live swap and rollback cannot finish cleanly, `pgfuseki data restore`
+leaves Fuseki **stopped** and preserves the prior dataset directories under `/fuseki/data/.restore-prev-<stage-id>/`.
+Inspect the volume and restore the previous generation manually before restarting Fuseki:
+
+```bash
+docker run --rm --entrypoint sh -v fuseki-dev-data:/fuseki/data pgfuseki:<tag> -c '
+  ls -la /fuseki/data
+  # Replace <stage-id> and <dataset> after verifying the preserved directory:
+  # rm -rf /fuseki/data/<dataset> /fuseki/data/<dataset>-lucene
+  # mv /fuseki/data/.restore-prev-<stage-id>/<dataset> /fuseki/data/<dataset>
+  # mv /fuseki/data/.restore-prev-<stage-id>/<dataset>-lucene /fuseki/data/<dataset>-lucene
+'
+```

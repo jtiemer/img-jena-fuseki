@@ -1,5 +1,6 @@
 package io.github.jtiemer.pgfuseki.shiro;
 
+import io.github.jtiemer.pgfuseki.config.AssemblerStagingTool;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -68,7 +69,8 @@ public final class ShiroAuthUnitTest {
             new NamedTest("enterpriseAuthFilterJwtAndBasicDispatch", ShiroAuthUnitTest::testEnterpriseAuthFilterJwtAndBasicDispatch),
             new NamedTest("enterpriseAuthFilterProxyTrustAndEasyAuth", ShiroAuthUnitTest::testEnterpriseAuthFilterProxyTrustAndEasyAuth),
             new NamedTest("enterpriseAuthFilterFailClosedOnBrokenSecretFile", ShiroAuthUnitTest::testEnterpriseAuthFilterFailClosedOnBrokenSecretFile),
-            new NamedTest("enterpriseAuthFilterStatelessUnauthorized", ShiroAuthUnitTest::testEnterpriseAuthFilterStatelessUnauthorized)
+            new NamedTest("enterpriseAuthFilterStatelessUnauthorized", ShiroAuthUnitTest::testEnterpriseAuthFilterStatelessUnauthorized),
+            new NamedTest("assemblerStagingToolStructuralResolution", ShiroAuthUnitTest::testAssemblerStagingToolStructuralResolution)
         );
         for (NamedTest t : tests) {
             t.body.run();
@@ -919,6 +921,108 @@ public final class ShiroAuthUnitTest {
         assertTrue(!filter.onAccessDenied(emptyReq, resp), "missing token denied");
         assertEquals(401, status[0], "401 status set");
         assertEquals("Bearer realm=\"pgfuseki\"", respHeaders.get("WWW-Authenticate"), "Bearer challenge header");
+    }
+
+    /** F05 (#177): Structural RDF assembler resolution for multiline, custom prefixes, multi-dataset, and non-Lucene configs. */
+    private static void testAssemblerStagingToolStructuralResolution() throws Exception {
+        Path tmpDir = Files.createTempDirectory("pgfuseki-asm-test-");
+        try {
+            // 1. Multiline Turtle + alternate prefixes + full predicate IRIs + multi-dataset isolation!
+            Path multiCfg = tmpDir.resolve("multi.ttl");
+            Files.writeString(
+                multiCfg,
+                """
+                @prefix f: <http://jena.apache.org/fuseki#> .
+                @prefix t: <http://jena.apache.org/2016/tdb#> .
+                @prefix txt: <http://jena.apache.org/text#> .
+                @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+                <#svc_alpha> a f:Service ;
+                    f:name "alpha" ;
+                    f:dataset <#alpha_text> .
+
+                <#alpha_text> a txt:TextDataset ;
+                    txt:dataset <#alpha_tdb> ;
+                    txt:index <#alpha_idx> .
+
+                <#alpha_tdb> a t:DatasetTDB2 ;
+                    <http://jena.apache.org/2016/tdb#location>
+                        "/fuseki/data/alpha" .
+
+                <#alpha_idx> a txt:TextIndexLucene ;
+                    <http://jena.apache.org/text#directory>
+                        "/fuseki/data/alpha-lucene" ;
+                    txt:entityMap [
+                        txt:entityField "uri" ;
+                        txt:defaultField "text" ;
+                        txt:map ( [ txt:field "text" ; txt:predicate rdfs:label ] )
+                    ] .
+
+                <#svc_beta> a f:Service ;
+                    f:name "beta" ;
+                    f:dataset <#beta_tdb> .
+
+                <#beta_tdb> a t:DatasetTDB2 ;
+                    t:location "/fuseki/data/beta" .
+                """,
+                StandardCharsets.UTF_8
+            );
+
+            Path outAlpha = tmpDir.resolve("stage-alpha.ttl");
+            AssemblerStagingTool.ResolutionResult resAlpha = AssemblerStagingTool.resolveAndWrite(
+                multiCfg,
+                "alpha",
+                "/fuseki/data/.restore-stage-1/alpha",
+                "/fuseki/data/.restore-stage-1/alpha-lucene",
+                outAlpha
+            );
+            assertTrue(resAlpha.hasLucene(), "alpha has Lucene");
+            String alphaTtl = Files.readString(outAlpha, StandardCharsets.UTF_8);
+            assertTrue(alphaTtl.contains("/fuseki/data/.restore-stage-1/alpha"), "alpha staged TDB path written");
+            assertTrue(alphaTtl.contains("/fuseki/data/.restore-stage-1/alpha-lucene"), "alpha staged Lucene path written");
+            assertTrue(!alphaTtl.contains("\"/fuseki/data/alpha\""), "old live alpha TDB path removed");
+            assertTrue(!alphaTtl.contains("/fuseki/data/beta"), "unrelated beta dataset excluded");
+
+            // 2. Non-Lucene dataset returns hasLucene=false cleanly.
+            Path outBeta = tmpDir.resolve("stage-beta.ttl");
+            AssemblerStagingTool.ResolutionResult resBeta = AssemblerStagingTool.resolveAndWrite(
+                multiCfg,
+                "beta",
+                "/fuseki/data/.restore-stage-1/beta",
+                "/fuseki/data/.restore-stage-1/beta-lucene",
+                outBeta
+            );
+            assertTrue(!resBeta.hasLucene(), "beta has no Lucene");
+
+            // 3. Unknown dataset in multi-dataset config fails closed.
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> AssemblerStagingTool.resolveAndWrite(multiCfg, "missing", "/stage/m", "/stage/m-l", tmpDir.resolve("x.ttl")),
+                "missing dataset must fail closed"
+            );
+
+            // 4. Ambiguous duplicate service names fail closed.
+            Path dupCfg = tmpDir.resolve("dup.ttl");
+            Files.writeString(
+                dupCfg,
+                """
+                @prefix fuseki: <http://jena.apache.org/fuseki#> .
+                @prefix tdb2: <http://jena.apache.org/2016/tdb#> .
+                <#s1> a fuseki:Service ; fuseki:name "dup" ; fuseki:dataset [ a tdb2:DatasetTDB2 ; tdb2:location "/a" ] .
+                <#s2> a fuseki:Service ; fuseki:name "dup" ; fuseki:dataset [ a tdb2:DatasetTDB2 ; tdb2:location "/b" ] .
+                """,
+                StandardCharsets.UTF_8
+            );
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> AssemblerStagingTool.resolveAndWrite(dupCfg, "dup", "/s/t", "/s/l", tmpDir.resolve("d.ttl")),
+                "ambiguous duplicate services must fail closed"
+            );
+        } finally {
+            try (var stream = Files.walk(tmpDir)) {
+                stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
     }
 
     private static String signJwt(String alg, String kid, PrivateKey key, String payloadJson) throws Exception {
