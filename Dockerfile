@@ -175,8 +175,9 @@ COPY --from=builder /custom-jre /custom-jre
 COPY --from=builder --chown=fuseki:fuseki /fuseki/app /fuseki/app
 COPY --from=builder --chown=fuseki:fuseki /fuseki/jena-cli /fuseki/app/jena-cli
 
-# Copy entrypoint and configurations
+# Copy entrypoint, sourced POSIX sh helpers, and configurations
 COPY --chown=fuseki:fuseki entrypoint.sh /entrypoint.sh
+COPY --chown=fuseki:fuseki lib/ /fuseki/lib/
 COPY --chown=fuseki:fuseki config/config.ttl /fuseki/config/config.ttl
 COPY --chown=fuseki:fuseki config/shiro.ini /fuseki/config/shiro.ini
 COPY --chown=fuseki:fuseki config/log4j2.xml /fuseki/config/log4j2.xml

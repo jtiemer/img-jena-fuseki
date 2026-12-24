@@ -239,6 +239,7 @@ jobs:
       - name: Run Integration Tests (${{ matrix.target.arch }})
         env:
           PGFUSEKI_REQUIRE_ALL_CAPABILITIES: "true"
+          PGFUSEKI_RUN_UPGRADE_TEST: "true"
         run: uv run pytest -m integration -v
 
       - name: Upload Verified Image Artifact (${{ matrix.target.arch }})

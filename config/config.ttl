@@ -38,6 +38,8 @@
 
 <#entity_map> rdf:type text:EntityMap ;
     text:entityField  "uri"  ;
+    # Unique document ID per indexed triple so SPARQL DELETE removes stale Lucene entries.
+    text:uidField     "uid"  ;
     text:defaultField "text" ;
     text:map (
       [ text:field "text" ; text:predicate rdfs:label ]

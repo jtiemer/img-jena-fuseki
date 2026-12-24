@@ -71,5 +71,6 @@ testpaths = ["tests"]
 addopts = "-m 'not integration'"
 markers = [
     "integration: end-to-end tests requiring a built pgfuseki container image and podman/docker",
+    "upgrade: persistent-volume upgrade compatibility test from the previous released image",
     "capability(name): map a test to a capability ID in tests/capabilities.yaml",
 ]

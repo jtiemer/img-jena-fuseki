@@ -135,6 +135,47 @@ def test_lucene_fulltext_text_skos_text_long_and_negative(seeded_fuseki: FusekiI
     assert resp_miss.status == 200
     assert resp_miss.json()["results"]["bindings"] == []
 
+    # Verify text:uidField removes deleted triples from Lucene automatically on SPARQL DELETE (#161).
+    from integration.helpers import sparql_update
+
+    ins = sparql_update(
+        seeded_fuseki,
+        """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        INSERT DATA { <http://example.org/test/ephemeral-uid> rdfs:label "ephemeraluidtokendeleteme" . }
+        """,
+    )
+    assert ins.status in {200, 204}
+    hit_before = sparql_query(
+        seeded_fuseki,
+        """
+        PREFIX text: <http://jena.apache.org/text#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?s WHERE { (?s ?score) text:query (rdfs:label "ephemeraluidtokendeleteme") . }
+        """,
+    )
+    assert hit_before.status == 200
+    assert len(hit_before.json()["results"]["bindings"]) == 1
+
+    rem = sparql_update(
+        seeded_fuseki,
+        """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        DELETE DATA { <http://example.org/test/ephemeral-uid> rdfs:label "ephemeraluidtokendeleteme" . }
+        """,
+    )
+    assert rem.status in {200, 204}
+    hit_after = sparql_query(
+        seeded_fuseki,
+        """
+        PREFIX text: <http://jena.apache.org/text#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?s WHERE { (?s ?score) text:query (rdfs:label "ephemeraluidtokendeleteme") . }
+        """,
+    )
+    assert hit_after.status == 200
+    assert hit_after.json()["results"]["bindings"] == []
+
 
 @pytest.mark.capability("gsp_read_write")
 def test_gsp_default_named_and_delete(seeded_fuseki: FusekiInstance) -> None:

@@ -16,6 +16,9 @@ REQUIRED_FILES = [
     "README.md",
     "Dockerfile",
     "entrypoint.sh",
+    "lib/auth.sh",
+    "lib/dataset.sh",
+    "lib/tls.sh",
     "config/config.ttl",
     "config/shiro.ini",
     "config/log4j2.xml",
@@ -54,14 +57,17 @@ def test_required_repository_files_exist() -> None:
 
 
 def test_only_entrypoint_is_shell_script_and_valid_posix_sh() -> None:
-    shell_files = [
+    shell_files = sorted(
         p.relative_to(ROOT_DIR).as_posix()
         for p in ROOT_DIR.rglob("*.sh")
         if not any(part in {".git", ".venv"} for part in p.parts)
-    ]
-    assert shell_files == ["entrypoint.sh"], f"Unexpected shell scripts remain: {shell_files}"
-    res = subprocess.run(["sh", "-n", str(ROOT_DIR / "entrypoint.sh")], capture_output=True, text=True, check=False)
-    assert res.returncode == 0, f"entrypoint.sh syntax check failed: {res.stderr}"
+    )
+    assert shell_files == ["entrypoint.sh", "lib/auth.sh", "lib/dataset.sh", "lib/tls.sh"], (
+        f"Unexpected shell scripts remain: {shell_files}"
+    )
+    for rel in shell_files:
+        res = subprocess.run(["sh", "-n", str(ROOT_DIR / rel)], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"{rel} POSIX sh syntax check failed: {res.stderr}"
 
 
 def test_version_matches_metadata() -> None:
@@ -95,6 +101,7 @@ def test_config_files_are_well_formed() -> None:
     # config.ttl key declarations
     ttl = (ROOT_DIR / "config" / "config.ttl").read_text(encoding="utf-8")
     assert "text:TextDataset" in ttl
+    assert "text:uidField" in ttl
     assert 'fuseki:name "get"' in ttl
     assert 'fuseki:name "data"' in ttl
 
@@ -143,7 +150,10 @@ def test_dockerfile_uses_fully_qualified_digest_pinned_base_images() -> None:
 def test_dockerfile_declares_oci_labels_healthcheck_and_container_jvm_defaults() -> None:
     """Dockerfile and entrypoint.sh must declare OCI labels, /$/ping HEALTHCHECK, and cgroup-aware JVM_ARGS."""
     dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
-    entrypoint = (ROOT_DIR / "entrypoint.sh").read_text(encoding="utf-8")
+    entrypoint = "\n".join(
+        (ROOT_DIR / rel).read_text(encoding="utf-8")
+        for rel in ("entrypoint.sh", "lib/dataset.sh", "lib/auth.sh", "lib/tls.sh")
+    )
 
     for label in (
         'org.opencontainers.image.title="perfectly-good-fuseki"',
