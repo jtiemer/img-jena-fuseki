@@ -115,6 +115,28 @@ jobs:
       - name: Run Trivy Config Scan
         run: trivy config --exit-code 1 --severity CRITICAL,HIGH .
 
+  shiro-auth-java:
+    name: Shiro Auth Java Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Temurin JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Cache Checksum-Verified fuseki-server.jar
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/pgfuseki-fuseki-jar
+          key: fuseki-jar-${{ hashFiles('fuseki-versions.env') }}
+
+      - name: Compile & Unit-Test src/shiro-auth
+        run: python3 tests/shiro_auth/run_java_tests.py --cache-dir ~/.cache/pgfuseki-fuseki-jar
+
   python-matrix:
     name: Python Compatibility (${{ matrix.python-version }})
     if: github.event_name == 'workflow_dispatch'
@@ -143,7 +165,7 @@ jobs:
 
   build-image:
     name: Build Image (${{ matrix.target.arch }})
-    needs: [static-checks]
+    needs: [static-checks, shiro-auth-java]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -243,6 +265,7 @@ jobs:
     env:
       ENGINE: docker
       PGFUSEKI_TEST_IMAGE: pgfuseki:${{ github.sha }}-${{ matrix.target.arch }}
+      PGFUSEKI_REQUIRE_ALL_CAPABILITIES: "true"
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

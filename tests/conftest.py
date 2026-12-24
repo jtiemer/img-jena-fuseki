@@ -42,17 +42,102 @@ class FusekiInstance:
     image: str
 
 
+_SEEN_CAPS: set[str] = set()
 _PASSED_CAPS: set[str] = set()
 _FAILED_CAPS: set[str] = set()
+_SKIPPED_CAPS: set[str] = set()
+_CAPABILITY_GATE_ERRORS: list[str] = []
 _DEP_WARNINGS: list[str] = []
+
+
+def _load_capability_registry() -> dict[str, str]:
+    caps_path = ROOT_DIR / "tests" / "capabilities.yaml"
+    if not caps_path.is_file():
+        return {}
+    loaded = yaml.safe_load(caps_path.read_text(encoding="utf-8")) or {}
+    raw_caps = loaded.get("capabilities") or {}
+    return {str(k): str(v) for k, v in raw_caps.items()}
+
+
+def _strict_capability_gate_enabled(config: pytest.Config) -> bool:
+    if config.getoption("--require-all-capabilities", default=False):
+        return True
+    return os.environ.get("PGFUSEKI_REQUIRE_ALL_CAPABILITIES", "").strip().lower() in {"1", "true", "yes"}
+
+
+def evaluate_capability_gate(
+    registry: dict[str, str],
+    *,
+    seen_caps: set[str],
+    passed_caps: set[str],
+    failed_caps: set[str],
+    skipped_caps: set[str],
+    require_all: bool,
+) -> list[str]:
+    """Validate capability markers against `tests/capabilities.yaml` and return any gate violations."""
+    errors: list[str] = []
+    unknown = sorted(seen_caps - set(registry))
+    if unknown:
+        errors.append(f"unrecognized capability ID(s) not declared in tests/capabilities.yaml: {', '.join(unknown)}")
+    if require_all:
+        if not registry:
+            errors.append("tests/capabilities.yaml is missing or declares zero capabilities")
+        else:
+            not_passed = sorted(cap for cap in registry if cap not in passed_caps or cap in failed_caps)
+            if not_passed:
+                details = []
+                for cap in not_passed:
+                    if cap in failed_caps:
+                        details.append(f"{cap} (FAIL)")
+                    elif cap in skipped_caps:
+                        details.append(f"{cap} (SKIP)")
+                    else:
+                        details.append(f"{cap} (MISSING)")
+                errors.append(
+                    f"strict capability gate failed — {len(not_passed)}/{len(registry)} required capability(s) "
+                    f"did not pass: {', '.join(details)}"
+                )
+    return errors
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-all-capabilities",
+        action="store_true",
+        default=False,
+        help="Fail the test run unless every capability in tests/capabilities.yaml executes and passes.",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     _ = config
+    _SEEN_CAPS.clear()
+    _PASSED_CAPS.clear()
+    _FAILED_CAPS.clear()
+    _SKIPPED_CAPS.clear()
+    _CAPABILITY_GATE_ERRORS.clear()
     _DEP_WARNINGS.clear()
     _DEP_WARNINGS.extend(check_python_test_dependencies(ROOT_DIR))
     for msg in _DEP_WARNINGS:
         warnings.warn(msg, pytest.PytestWarning, stacklevel=1)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    registry = _load_capability_registry()
+    if not registry:
+        return
+    unknown: set[str] = set()
+    for item in items:
+        for mark in item.iter_markers(name="capability"):
+            for cap in mark.args:
+                cap_id = str(cap)
+                if cap_id not in registry:
+                    unknown.add(cap_id)
+    if unknown:
+        raise pytest.UsageError(
+            f"Unrecognized @pytest.mark.capability ID(s) not declared in tests/capabilities.yaml: "
+            f"{', '.join(sorted(unknown))}"
+        )
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
@@ -66,23 +151,55 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Iterator[None]:
     outcome = yield
     report = outcome.get_result()
-    if report.when != "call":
+    marks = list(item.iter_markers(name="capability"))
+    if not marks:
         return
-    for mark in item.iter_markers(name="capability"):
-        for cap in mark.args:
+    caps = [str(cap) for mark in marks for cap in mark.args]
+    _SEEN_CAPS.update(caps)
+    if report.when == "call":
+        for cap in caps:
             if report.passed:
-                _PASSED_CAPS.add(str(cap))
+                _PASSED_CAPS.add(cap)
             elif report.failed:
-                _FAILED_CAPS.add(str(cap))
+                _FAILED_CAPS.add(cap)
+            elif report.skipped:
+                _SKIPPED_CAPS.add(cap)
+    elif report.when in {"setup", "teardown"}:
+        for cap in caps:
+            if report.failed:
+                _FAILED_CAPS.add(cap)
+            elif report.skipped:
+                _SKIPPED_CAPS.add(cap)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    _ = exitstatus
+    if session.config.option.collectonly:
+        return
+    require_all = _strict_capability_gate_enabled(session.config)
+    if not require_all and not _SEEN_CAPS:
+        return
+    registry = _load_capability_registry()
+    errors = evaluate_capability_gate(
+        registry,
+        seen_caps=_SEEN_CAPS,
+        passed_caps=_PASSED_CAPS,
+        failed_caps=_FAILED_CAPS,
+        skipped_caps=_SKIPPED_CAPS,
+        require_all=require_all,
+    )
+    _CAPABILITY_GATE_ERRORS.clear()
+    _CAPABILITY_GATE_ERRORS.extend(errors)
+    if errors and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
-    if not (_PASSED_CAPS or _FAILED_CAPS):
+    _ = exitstatus
+    require_all = _strict_capability_gate_enabled(config)
+    if not (_PASSED_CAPS or _FAILED_CAPS or _SKIPPED_CAPS or _CAPABILITY_GATE_ERRORS or require_all):
         return
-    caps_path = ROOT_DIR / "tests" / "capabilities.yaml"
-    if not caps_path.is_file():
-        return
-    registry: dict[str, str] = yaml.safe_load(caps_path.read_text(encoding="utf-8")).get("capabilities", {})
+    registry = _load_capability_registry()
     if not registry:
         return
 
@@ -106,6 +223,12 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
             status = "SKIP"
         terminalreporter.write_line(f"  [{status:4s}] {cap}: {desc}")
         rows.append(f"| `{cap}` | {status} | {desc} |")
+
+    if _CAPABILITY_GATE_ERRORS:
+        terminalreporter.write_sep("!", "Capability Coverage Gate FAILED", red=True)
+        for err in _CAPABILITY_GATE_ERRORS:
+            terminalreporter.write_line(f"  ERROR: {err}", red=True)
+            rows.append(f"\n> **ERROR:** {err}")
 
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:
