@@ -343,6 +343,7 @@ class RetentionConfig:
     timezone: str = "UTC"
     min_keep_per_dataset: int = 1
     tiers: tuple[RetentionTier, ...] = field(default_factory=default_retention_tiers)
+    default_tier: str | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -357,6 +358,11 @@ class RetentionConfig:
             if tier.name in seen:
                 raise BackupConfigError(f"duplicate retention tier name: {tier.name!r}")
             seen.add(tier.name)
+        if self.default_tier is not None and self.default_tier not in seen:
+            raise BackupConfigError(
+                f"unknown retention tier {self.default_tier!r}{suggest_match(self.default_tier, seen)} "
+                f"(configured tiers: {', '.join(sorted(seen))})"
+            )
 
 
 def resolve_tier(
@@ -1318,6 +1324,9 @@ def load_backup_config(
         else (target.type if has_file_target_type else None)
     )
     ret_tz = eff_env.get("PGFUSEKI_BACKUP_TIMEZONE") or retention.timezone
+    ret_default_tier: str | None = (
+        eff_env["PGFUSEKI_BACKUP_TIER"].strip() if eff_env.get("PGFUSEKI_BACKUP_TIER") else retention.default_tier
+    )
     if eff_env.get("PGFUSEKI_BACKUP_LOG_FORMAT"):
         log_format = eff_env["PGFUSEKI_BACKUP_LOG_FORMAT"].strip().lower()
 
@@ -1446,6 +1455,8 @@ def load_backup_config(
         az_verify_tls = bool(overrides["azure_verify_tls"])
     if overrides.get("azure_ca_bundle") is not None:
         az_ca_bundle = Path(str(overrides["azure_ca_bundle"]))
+    if overrides.get("tier") is not None:
+        ret_default_tier = str(overrides["tier"]).strip() or None
     if overrides.get("log_format"):
         log_format = str(overrides["log_format"]).lower()
 
@@ -1485,6 +1496,7 @@ def load_backup_config(
         timezone=ret_tz,
         min_keep_per_dataset=retention.min_keep_per_dataset,
         tiers=retention.tiers,
+        default_tier=ret_default_tier,
     )
     if tgt_type_raw is not None:
         eff_target_type = _as_target_type(tgt_type_raw)

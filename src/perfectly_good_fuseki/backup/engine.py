@@ -49,14 +49,13 @@ from perfectly_good_fuseki.backup.targets import (
     TargetError,
     create_target,
 )
-from perfectly_good_fuseki.common import DEFAULT_HOST, DEFAULT_PORT, format_cmd, run_cmd
+from perfectly_good_fuseki.common import format_cmd, run_cmd
 from perfectly_good_fuseki.container import (
-    container_info,
     container_running,
+    containers_using_mount,
     detect_runtime,
-    host_ports_from_info,
+    wait_for_container_ready,
 )
-from perfectly_good_fuseki.http_client import wait_for_healthy
 
 type RestoreMode = Literal["cold", "live"]
 RPO_BACKDATE_DELTA = timedelta(minutes=1)
@@ -67,6 +66,7 @@ umask 077
 DS="$1"
 STAGE_ID="$2"
 DATA_DIR="/fuseki/data"
+LOCK_FILE="${DATA_DIR}/.pgfuseki-restore-${DS}.lock"
 STAGE_ROOT="${DATA_DIR}/.restore-stage-${STAGE_ID}"
 PREV_ROOT="${DATA_DIR}/.restore-prev-${STAGE_ID}"
 STAGE_TDB="${STAGE_ROOT}/${DS}"
@@ -74,11 +74,31 @@ STAGE_LUCENE="${STAGE_ROOT}/${DS}-lucene"
 INPUT_NQ="${STAGE_ROOT}/backup.nq"
 LIVE_TDB="${DATA_DIR}/${DS}"
 LIVE_LUCENE="${DATA_DIR}/${DS}-lucene"
+RESTORE_CFG="/tmp/restore-config-${STAGE_ID}.ttl"
 
 cleanup_stage() {
-    rm -rf "${STAGE_ROOT}" /tmp/restore-config.ttl
+    rm -rf "${STAGE_ROOT}" "${RESTORE_CFG}"
 }
 trap cleanup_stage EXIT
+
+# 0. Acquire exclusive dataset restore lock and verify no live JVM holds TDB2 tdb.lock.
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+    echo "ERROR: another restore is already in progress for dataset '${DS}' (${LOCK_FILE})" >&2
+    echo "RESTORE_SWAP_STATUS=untouched" >&2
+    exit 20
+fi
+
+if [ -d "${LIVE_TDB}" ]; then
+    for tdb_lock in "${LIVE_TDB}/tdb.lock" "${LIVE_TDB}"/Data-*/tdb.lock; do
+        [ -f "${tdb_lock}" ] || continue
+        if ! flock -n "${tdb_lock}" true 2>/dev/null; then
+            echo "ERROR: active TDB2 writer holds lock on ${tdb_lock}; stop Fuseki before cold restore" >&2
+            echo "RESTORE_SWAP_STATUS=untouched" >&2
+            exit 20
+        fi
+    done
+fi
 
 mkdir -p "${STAGE_ROOT}"
 cat > "${INPUT_NQ}"
@@ -87,52 +107,70 @@ cat > "${INPUT_NQ}"
 tdb2.tdbloader --loc="${STAGE_TDB}" "${INPUT_NQ}"
 rm -f "${INPUT_NQ}"
 
-# 2. Rebuild Apache Lucene index cleanly into staging when TextDataset is configured.
+# 2. Structurally resolve assembler & rebuild Apache Lucene index into staging when TextDataset is configured.
 HAS_LUCENE="false"
-if [ -f /fuseki/config/config.ttl ] && grep -q 'text:TextDataset' /fuseki/config/config.ttl; then
-    HAS_LUCENE="true"
-    mkdir -p "${STAGE_LUCENE}"
-    sed -E \
-        -e "s|(tdb2:location[[:space:]]+\")[^\"]+(\")|\1${STAGE_TDB}\2|g" \
-        -e "s|(text:directory[[:space:]]+\")[^\"]+(\")|\1${STAGE_LUCENE}\2|g" \
-        /fuseki/config/config.ttl > /tmp/restore-config.ttl
-    "${JAVA_HOME:-/custom-jre}/bin/java" \
-        -cp /fuseki/app/fuseki-server.jar jena.textindexer --desc=/tmp/restore-config.ttl
+if [ -f /fuseki/config/config.ttl ]; then
+    ASM_OUT=$("${JAVA_HOME:-/custom-jre}/bin/java" \
+        -cp /fuseki/app/pgfuseki-shiro-auth.jar:/fuseki/app/fuseki-server.jar \
+        io.github.jtiemer.pgfuseki.config.AssemblerStagingTool \
+        --config /fuseki/config/config.ttl \
+        --dataset "${DS}" \
+        --tdb-dir "${STAGE_TDB}" \
+        --lucene-dir "${STAGE_LUCENE}" \
+        --out "${RESTORE_CFG}")
+    if printf '%s\n' "${ASM_OUT}" | grep -qx 'HAS_LUCENE=true'; then
+        HAS_LUCENE="true"
+        mkdir -p "${STAGE_LUCENE}"
+        "${JAVA_HOME:-/custom-jre}/bin/java" \
+            -cp /fuseki/app/fuseki-server.jar jena.textindexer --desc="${RESTORE_CFG}"
+    fi
 fi
 
-# 3. Atomic swap on the same persistent filesystem with rollback on failure.
+# 3. Guarded swap on the same persistent filesystem with full rollback tracking.
 mkdir -p "${PREV_ROOT}"
 rollback() {
-    echo "restore swap failed; rolling back previous dataset state" >&2
-    rm -rf "${LIVE_TDB}" "${LIVE_LUCENE}"
+    echo "ERROR: restore swap failed; attempting rollback from ${PREV_ROOT}" >&2
+    rb_ok=1
+    rm -rf "${LIVE_TDB}" "${LIVE_LUCENE}" || rb_ok=0
     if [ -d "${PREV_ROOT}/${DS}" ]; then
-        mv "${PREV_ROOT}/${DS}" "${LIVE_TDB}"
+        mv "${PREV_ROOT}/${DS}" "${LIVE_TDB}" || rb_ok=0
     fi
     if [ -d "${PREV_ROOT}/${DS}-lucene" ]; then
-        mv "${PREV_ROOT}/${DS}-lucene" "${LIVE_LUCENE}"
+        mv "${PREV_ROOT}/${DS}-lucene" "${LIVE_LUCENE}" || rb_ok=0
     fi
-    rm -rf "${PREV_ROOT}"
+    if [ "${rb_ok}" -eq 1 ]; then
+        rm -rf "${PREV_ROOT}"
+        echo "RESTORE_SWAP_STATUS=rolled_back" >&2
+        exit 21
+    fi
+    echo "ERROR: rollback incomplete; previous dataset state preserved under ${PREV_ROOT}" >&2
+    echo "RESTORE_SWAP_STATUS=dirty" >&2
+    echo "RESTORE_PREV_ROOT=${PREV_ROOT}" >&2
+    exit 22
 }
 
 if [ -d "${LIVE_TDB}" ]; then
-    mv "${LIVE_TDB}" "${PREV_ROOT}/${DS}"
+    if ! mv "${LIVE_TDB}" "${PREV_ROOT}/${DS}"; then
+        rollback
+    fi
 fi
 if [ -d "${LIVE_LUCENE}" ]; then
-    mv "${LIVE_LUCENE}" "${PREV_ROOT}/${DS}-lucene"
+    if ! mv "${LIVE_LUCENE}" "${PREV_ROOT}/${DS}-lucene"; then
+        rollback
+    fi
 fi
 
 if ! mv "${STAGE_TDB}" "${LIVE_TDB}"; then
     rollback
-    exit 1
 fi
 if [ "${HAS_LUCENE}" = "true" ] && [ -d "${STAGE_LUCENE}" ]; then
     if ! mv "${STAGE_LUCENE}" "${LIVE_LUCENE}"; then
         rollback
-        exit 1
     fi
 fi
 
 rm -rf "${PREV_ROOT}"
+echo "RESTORE_HAS_LUCENE=${HAS_LUCENE}"
 """
 
 
@@ -280,7 +318,7 @@ def run_backup(
     eff_target: BackupTarget | None = target if target is not None else (None if dry_run else create_target(cfg.target))
     eff_target_type = eff_target.target_type if eff_target is not None else cfg.target.type
     eff_target_prefix = eff_target.prefix if eff_target is not None else cfg.target.prefix
-    eff_tier = explicit_tier if explicit_tier is not None else (os.environ.get("PGFUSEKI_BACKUP_TIER") or None)
+    eff_tier = explicit_tier if explicit_tier is not None else cfg.retention.default_tier
     raw_host = cfg.source.source_host or socket.gethostname() or "unknown"
     eff_host = sanitize_source_host(raw_host)
 
@@ -295,11 +333,13 @@ def run_backup(
     results: list[BackupResult] = []
 
     for ds in target_datasets:
-        # Capture per-dataset start time right before opening the MVCC read transaction and
-        # conservatively backdate created_at by 1 minute so the RPO timestamp never overstates coverage.
+        # Capture per-dataset start time right before opening the MVCC read transaction.
+        # Classify retention tier & retain_until from actual start time (so midnight cron runs
+        # on Jan 1 / 1st of month / Sunday classify accurately), while conservatively backdating
+        # created_at by 1 minute so the RPO timestamp never overstates snapshot coverage (#174).
         ds_started_at = (now or datetime.now(UTC)).astimezone(UTC)
         rpo_created_at = ds_started_at - RPO_BACKDATE_DELTA
-        tier, retain_until = resolve_tier(cfg.retention, rpo_created_at, explicit_tier=eff_tier)
+        tier, retain_until = resolve_tier(cfg.retention, ds_started_at, explicit_tier=eff_tier)
         payload_key = build_payload_key(
             ds,
             rpo_created_at,
@@ -507,6 +547,14 @@ def verify_backup(
     )
 
 
+class _ColdRestoreExecError(RestoreError):
+    """Internal error carrying whether live storage remained clean/rolled back (`safe_to_restart`)."""
+
+    def __init__(self, message: str, *, safe_to_restart: bool) -> None:
+        super().__init__(message)
+        self.safe_to_restart = safe_to_restart
+
+
 def _execute_cold_restore_container(
     *,
     runtime: str,
@@ -549,17 +597,30 @@ def _execute_cold_restore_container(
 
     with verified_nq_path.open("rb") as fh:
         res = subprocess.run(cmd, stdin=fh, capture_output=True, check=False)
+    stderr_msg = res.stderr.decode("utf-8", errors="replace").strip()
+    stdout_msg = res.stdout.decode("utf-8", errors="replace").strip()
     if res.returncode != 0:
-        stderr_msg = res.stderr.decode("utf-8", errors="replace").strip()
-        stdout_msg = res.stdout.decode("utf-8", errors="replace").strip()
         detail = stderr_msg or stdout_msg or f"exit {res.returncode}"
-        raise RestoreError(f"cold restore container failed: {detail}")
+        # Only restart the original container automatically when we know live storage was untouched
+        # (pre-swap failure / lock conflict) or cleanly rolled back (#175).
+        is_dirty = "RESTORE_SWAP_STATUS=dirty" in stderr_msg or res.returncode == 22
+        is_explicit_safe = (
+            "RESTORE_SWAP_STATUS=untouched" in stderr_msg
+            or "RESTORE_SWAP_STATUS=rolled_back" in stderr_msg
+            or res.returncode in {20, 21}
+            or ("RESTORE_SWAP_STATUS=" not in stderr_msg and "attempting rollback" not in stderr_msg)
+        )
+        safe_to_restart = (not is_dirty) and is_explicit_safe
+        raise _ColdRestoreExecError(
+            f"cold restore container failed (exit {res.returncode}): {detail}",
+            safe_to_restart=safe_to_restart,
+        )
 
-    # Determine whether Lucene indexing ran by inspecting config if mounted, else shipped config has TextDataset.
-    if config_dir is not None:
-        cfg_ttl = config_dir.resolve() / "config.ttl"
-        if cfg_ttl.is_file():
-            return "text:TextDataset" in cfg_ttl.read_text(encoding="utf-8", errors="replace")
+    for line in stdout_msg.splitlines():
+        if line.strip() == "RESTORE_HAS_LUCENE=true":
+            return True
+        if line.strip() == "RESTORE_HAS_LUCENE=false":
+            return False
     return True
 
 
@@ -681,17 +742,32 @@ def run_restore(
         eff_config_dir = config_dir if config_dir is not None else cfg.source.config_dir
         rt = detect_runtime(runtime)
 
+        # Exclusivity guard (#176): reject active containers mounting the target volume/dir.
+        if not dry_run:
+            active_others = containers_using_mount(
+                volume_name=eff_volume,
+                host_dir=eff_data_dir,
+                exclude_container=container_name,
+                runtime=rt,
+            )
+            if active_others:
+                joined = ", ".join(active_others)
+                hint = (
+                    "stop those containers before running cold restore"
+                    if container_name
+                    else "pass --container <name> or stop those containers before running cold restore"
+                )
+                raise RestoreError(f"target data store is currently mounted by running container(s): {joined}; {hint}")
+
         was_running = False
-        restart_port: int | None = None
         if container_name and not dry_run:
             was_running = container_running(container_name, runtime=rt)
             if was_running:
-                info = container_info(container_name, runtime=rt)
-                ports = host_ports_from_info(info) if info else []
-                restart_port = ports[0] if ports else DEFAULT_PORT
                 emit_log(cfg.log_format, "INFO", "restore.stopping_container", container=container_name)
                 run_cmd([rt, "stop", container_name], capture=True)
 
+        restore_succeeded = False
+        safe_to_restart = True
         try:
             lucene_rebuilt = _execute_cold_restore_container(
                 runtime=rt,
@@ -702,12 +778,40 @@ def run_restore(
                 config_dir=eff_config_dir,
                 dry_run=dry_run,
             )
+            restore_succeeded = True
+        except _ColdRestoreExecError as exc:
+            safe_to_restart = exc.safe_to_restart
+            raise
+        except Exception:
+            safe_to_restart = False
+            raise
         finally:
             if container_name and was_running and not dry_run:
-                emit_log(cfg.log_format, "INFO", "restore.starting_container", container=container_name)
-                run_cmd([rt, "start", container_name], capture=True)
-                if restart_port is not None:
-                    wait_for_healthy(DEFAULT_HOST, restart_port, timeout=40.0)
+                if safe_to_restart:
+                    emit_log(cfg.log_format, "INFO", "restore.starting_container", container=container_name)
+                    run_cmd([rt, "start", container_name], capture=True)
+                    if restore_succeeded:
+                        ready, detail = wait_for_container_ready(container_name, runtime=rt, timeout=45.0)
+                        if not ready:
+                            emit_log(
+                                cfg.log_format,
+                                "ERROR",
+                                "restore.readiness_failed",
+                                container=container_name,
+                                detail=detail,
+                            )
+                            raise RestoreError(
+                                f"cold restore data swap succeeded, but restarted container {container_name!r} "
+                                f"failed readiness verification: {detail}"
+                            )
+                else:
+                    emit_log(
+                        cfg.log_format,
+                        "ERROR",
+                        "restore.restart_skipped_dirty_state",
+                        container=container_name,
+                        note="inspect /fuseki/data/.restore-prev-* before manually restarting Fuseki",
+                    )
 
         emit_log(
             cfg.log_format,

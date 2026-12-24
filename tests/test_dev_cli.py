@@ -38,8 +38,23 @@ def test_dev_create_dry_run_builds_expected_command(
     out = capsys.readouterr().out
     assert "podman volume create fuseki-dev-data" in out
     assert "podman run -d --name fuseki-dev --read-only" in out
-    assert "-p 3035:3030" in out
+    assert "-p 127.0.0.1:3035:3030" in out
     assert "pgfuseki:0.1.14-abc" in out
+
+
+def test_dev_create_honors_explicit_non_loopback_host(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FUSEKI_HOST", "0.0.0.0")  # noqa: S104 - explicit non-loopback bind test
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/podman" if name == "podman" else None)
+    monkeypatch.setattr(dev, "container_exists", lambda _name, runtime=None: False)
+    monkeypatch.setattr(dev, "image_exists", lambda _ref, runtime=None: True)
+
+    rc = cli.main(["--runtime", "podman", "dev", "create", "0.1.14-abc", "--port", "3036", "--dry-run"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "-p 0.0.0.0:3036:3030" in out
 
 
 def test_dev_upgrade_preserves_stopped_and_running_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,7 +82,7 @@ def test_dev_upgrade_preserves_stopped_and_running_state(monkeypatch: pytest.Mon
     assert dev.dev_upgrade(tag="0.1.14-new", runtime="docker") == 0
     assert recorded[-2] == ["docker", "rm", "-f", "fuseki-dev"]
     assert recorded[-1][:2] == ["docker", "create"]
-    assert "3031:3030" in recorded[-1]
+    assert "127.0.0.1:3031:3030" in recorded[-1]
 
     # Running container restarts (`docker run -d`)
     recorded.clear()
@@ -82,7 +97,7 @@ def test_dev_upgrade_preserves_stopped_and_running_state(monkeypatch: pytest.Mon
     assert dev.dev_upgrade(tag="0.1.14-new", runtime="docker") == 0
     assert recorded[-2] == ["docker", "rm", "-f", "fuseki-dev"]
     assert recorded[-1][:3] == ["docker", "run", "-d"]
-    assert "3032:3030" in recorded[-1]
+    assert "127.0.0.1:3032:3030" in recorded[-1]
 
 
 def test_dev_status_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -150,8 +165,18 @@ def test_data_load_mounts_rdf_file_readonly(tmp_path: Path, monkeypatch: pytest.
     assert rc == 0
     assert len(calls) == 1
     assert f"{sample_rdf.resolve()}:/import/sample.ttl:ro" in calls[0]
-    assert "tdb2.tdbloader" in calls[0]
+    assert any(arg.endswith(":/fuseki/config:ro") for arg in calls[0])
+    assert "AssemblerStagingTool" in " ".join(calls[0])
+    assert "jena.textindexer" in " ".join(calls[0])
     assert "/import/sample.ttl" in calls[0]
+
+    # Explicit --no-reindex skips Lucene rebuild and calls tdb2.tdbloader directly.
+    calls.clear()
+    rc2 = dev.data_load(sample_rdf, reindex=False, tag="0.1.14-abc", runtime="docker")
+    assert rc2 == 0
+    assert len(calls) == 1
+    assert "tdb2.tdbloader" in calls[0]
+    assert "jena.textindexer" not in " ".join(calls[0])
 
 
 def test_data_tool_restarts_dev_container_even_when_tdb2_fails(monkeypatch: pytest.MonkeyPatch) -> None:

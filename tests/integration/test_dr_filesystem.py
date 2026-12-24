@@ -14,6 +14,7 @@ from perfectly_good_fuseki.backup import (
     FilesystemTargetConfig,
     FusekiSourceConfig,
     PipelineConfig,
+    RestoreError,
     SecretRef,
     list_backups,
     run_backup,
@@ -166,6 +167,18 @@ def test_streaming_backup_and_atomic_cold_restore_dr_drill(runtime: str, test_im
             'PREFIX text: <http://jena.apache.org/text#> SELECT ?s WHERE { ?s text:query "ransomware" }'
         )
         assert len(poison_hits) == 1
+
+        # 3b. Exclusivity guard (#176): omitting container_name while `cname` is running must fail closed!
+        with pytest.raises(RestoreError, match="currently mounted by running container"):
+            run_restore(
+                cfg,
+                manifest_key=results[0].manifest_key,
+                mode="cold",
+                data_volume=vname,
+                container_name=None,
+                image=test_image,
+                runtime=runtime,
+            )
 
         # 4. Atomic cold restore (stops container -> tdb2.tdbloader -> jena.textindexer -> atomic swap -> restarts).
         restored = run_restore(

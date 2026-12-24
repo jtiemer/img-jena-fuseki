@@ -7,9 +7,11 @@ import shutil
 import socket
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
-from perfectly_good_fuseki.common import die, run_cmd
+from perfectly_good_fuseki.common import DEFAULT_HOST, die, run_cmd
+from perfectly_good_fuseki.http_client import ping_fuseki
 
 _RUNTIME_OVERRIDE: str | None = None
 
@@ -94,6 +96,133 @@ def host_ports_from_info(info: dict[str, Any]) -> list[int]:
                 except ValueError:
                     continue
     return sorted(set(result))
+
+
+def containers_using_mount(
+    *,
+    volume_name: str | None = None,
+    host_dir: Path | None = None,
+    exclude_container: str | None = None,
+    runtime: str | None = None,
+) -> list[str]:
+    """Return names of running containers mounting `volume_name` or `host_dir` (for restore exclusivity)."""
+    if not volume_name and host_dir is None:
+        return []
+    rt = detect_runtime(runtime)
+    ps = run_cmd([rt, "ps", "-q"], capture=True, check=False)
+    if ps.returncode != 0:
+        return []
+    cids = [line.strip() for line in (ps.stdout or "").splitlines() if line.strip()]
+    if not cids:
+        return []
+    insp = run_cmd([rt, "inspect", *cids], capture=True, check=False)
+    if insp.returncode != 0 or not (insp.stdout or "").strip():
+        return []
+    try:
+        docs = json.loads(insp.stdout)
+    except json.JSONDecodeError:
+        return []
+
+    target_dir_str = str(host_dir.resolve()) if host_dir is not None else None
+    matched: list[str] = []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        raw_name = str(doc.get("Name") or "").lstrip("/")
+        if exclude_container and raw_name == exclude_container:
+            continue
+        for mount in doc.get("Mounts") or ():
+            if not isinstance(mount, dict):
+                continue
+            m_type = str(mount.get("Type") or "").lower()
+            m_name = str(mount.get("Name") or "")
+            m_src = str(mount.get("Source") or "")
+            if volume_name and m_type == "volume" and m_name == volume_name:
+                matched.append(raw_name or str(doc.get("Id", ""))[:12])
+                break
+            if target_dir_str is not None and m_src:
+                try:
+                    if str(Path(m_src).resolve()) == target_dir_str:
+                        matched.append(raw_name or str(doc.get("Id", ""))[:12])
+                        break
+                except OSError:
+                    continue
+    return sorted(set(matched))
+
+
+def _container_env_map(info: dict[str, Any]) -> dict[str, str]:
+    env_map: dict[str, str] = {}
+    for entry in (info.get("Config") or {}).get("Env") or ():
+        if isinstance(entry, str) and "=" in entry:
+            k, v = entry.split("=", 1)
+            env_map[k] = v
+    return env_map
+
+
+def _in_container_ping(name: str, *, runtime: str, enable_tls: bool, tls_port: str) -> bool:
+    if enable_tls:
+        probe_cmd = (
+            'if [ -n "${TLS_HEALTHCHECK_CERT_PATH:-}" ] && [ -n "${TLS_HEALTHCHECK_KEY_PATH:-}" ]; then '
+            f'curl -fsSk --max-time 3 --cert "$TLS_HEALTHCHECK_CERT_PATH" --key "$TLS_HEALTHCHECK_KEY_PATH" '
+            f'"https://127.0.0.1:{tls_port}/$/ping"; '
+            f'else curl -fsSk --max-time 3 "https://127.0.0.1:{tls_port}/$/ping"; fi'
+        )
+    else:
+        probe_cmd = 'curl -fsS --max-time 3 "http://127.0.0.1:3030/$/ping"'
+    res = run_cmd([runtime, "exec", name, "sh", "-c", probe_cmd], capture=True, check=False)
+    return res.returncode == 0
+
+
+def wait_for_container_ready(
+    name: str,
+    *,
+    runtime: str | None = None,
+    timeout: float = 45.0,
+    poll_interval: float = 1.0,
+) -> tuple[bool, str]:
+    """Wait for a started Fuseki container to become ready across HTTP, HTTPS/mTLS, and unpublished-port modes.
+
+    Returns `(True, detail)` when healthy, or `(False, reason)` if the container exits or times out.
+    """
+    rt = detect_runtime(runtime)
+    deadline = time.monotonic() + timeout
+    last_reason = f"timed out after {timeout:.0f}s"
+
+    while True:
+        info = container_info(name, runtime=rt)
+        if info is None:
+            return False, f"container {name!r} no longer exists"
+        state = info.get("State") or {}
+        if not state.get("Running"):
+            exit_code = state.get("ExitCode")
+            status = state.get("Status") or "exited"
+            return False, f"container {name!r} is not running (status={status}, exit_code={exit_code})"
+
+        health = state.get("Health") or {}
+        health_status = str(health.get("Status") or "").lower()
+        if health_status == "healthy":
+            return True, "container healthcheck reported healthy"
+
+        env_map = _container_env_map(info)
+        enable_tls = env_map.get("ENABLE_TLS", "false").lower() == "true"
+        tls_port = env_map.get("TLS_PORT", "8443")
+        ports = host_ports_from_info(info)
+
+        if not enable_tls and ports:
+            stamp = ping_fuseki(DEFAULT_HOST, ports[0], timeout=2.5)
+            if stamp is not None:
+                return True, f"http://{DEFAULT_HOST}:{ports[0]}/$/ping ({stamp})"
+            last_reason = f"http://{DEFAULT_HOST}:{ports[0]}/$/ping not yet reachable"
+        else:
+            if _in_container_ping(name, runtime=rt, enable_tls=enable_tls, tls_port=tls_port):
+                scheme = "https" if enable_tls else "http"
+                port_s = tls_port if enable_tls else "3030"
+                return True, f"in-container {scheme}://127.0.0.1:{port_s}/$/ping OK"
+            last_reason = f"in-container /$/ping not yet reachable (enable_tls={enable_tls})"
+
+        if time.monotonic() >= deadline:
+            return False, f"container {name!r} did not become ready within {timeout:.0f}s ({last_reason})"
+        time.sleep(poll_interval)
 
 
 def print_container_logs(name: str, *, tail: int = 50, runtime: str | None = None) -> None:

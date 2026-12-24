@@ -186,7 +186,14 @@ def _cmd_data_query(args: argparse.Namespace) -> int:
 
 
 def _cmd_data_load(args: argparse.Namespace) -> int:
-    return data_load(Path(args.file), dataset=args.dataset, tag=args.tag, runtime=args.runtime, dry_run=args.dry_run)
+    return data_load(
+        Path(args.file),
+        dataset=args.dataset,
+        reindex=not args.no_reindex,
+        tag=args.tag,
+        runtime=args.runtime,
+        dry_run=args.dry_run,
+    )
 
 
 def _cmd_data_compact(args: argparse.Namespace) -> int:
@@ -920,9 +927,14 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_dquery.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     p_dquery.set_defaults(handler=_cmd_data_query)
 
-    p_dload = data_sub.add_parser("load", help="Bulk-load an RDF file via offline tdb2.tdbloader.")
+    p_dload = data_sub.add_parser("load", help="Bulk-load an RDF file via offline tdb2.tdbloader (+ Lucene reindex).")
     p_dload.add_argument("file", help="Path to RDF file (.nt, .ttl, .nq, etc.) on the host.")
     p_dload.add_argument("--dataset", default="default", help="Dataset directory name (default: default).")
+    p_dload.add_argument(
+        "--no-reindex",
+        action="store_true",
+        help="Skip offline jena.textindexer rebuild (useful when loading multiple files sequentially).",
+    )
     p_dload.add_argument("--tag", default=None, help="Optional image tag override.")
     p_dload.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     p_dload.set_defaults(handler=_cmd_data_load)
