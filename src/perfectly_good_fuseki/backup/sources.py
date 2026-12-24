@@ -142,28 +142,64 @@ def stream_http_nquads(
             raise BackupSourceError(
                 f"GET {cfg.url}{path} returned HTTP {resp.status} (user={cfg.username!r}): {body_preview}"
             )
+        raw_ct = resp.getheader("Content-Type") or ""
+        media_type = raw_ct.split(";", 1)[0].strip().lower()
+        if media_type != "application/n-quads":
+            body_preview = resp.read(512).decode("utf-8", errors="replace").strip()
+            raise BackupSourceError(
+                f"GET {cfg.url}{path} returned unexpected Content-Type {raw_ct!r} "
+                f"(expected 'application/n-quads'): {body_preview}"
+            )
+        expected_len: int | None = None
+        if not resp.chunked:
+            raw_cl = resp.getheader("Content-Length")
+            if raw_cl is not None:
+                try:
+                    expected_len = int(raw_cl.strip())
+                except ValueError as exc:
+                    raise BackupSourceError(f"GET {cfg.url}{path} returned invalid Content-Length: {raw_cl!r}") from exc
+
+        bytes_read = 0
         while True:
             chunk = resp.read(chunk_size)
             if not chunk:
                 break
+            bytes_read += len(chunk)
             yield chunk
+
+        if not resp.chunked:
+            if resp.length not in (None, 0):
+                raise BackupSourceError(
+                    f"truncated HTTP export from GET {cfg.url}{path}: "
+                    f"connection closed with {resp.length} unread byte(s) remaining (received {bytes_read})"
+                )
+            if expected_len is not None and bytes_read != expected_len:
+                raise BackupSourceError(
+                    f"truncated HTTP export from GET {cfg.url}{path}: "
+                    f"expected {expected_len} byte(s), received {bytes_read}"
+                )
     except (http.client.HTTPException, OSError) as exc:
         raise BackupSourceError(f"streaming GET {cfg.url}{path} failed: {exc}") from exc
     finally:
         conn.close()
 
 
-def _stream_gzip_chunks(raw_chunks: Iterator[bytes]) -> Iterator[bytes]:
+def _stream_gzip_chunks(raw_chunks: Iterator[bytes], *, max_output_chunk: int = 65536) -> Iterator[bytes]:
     decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
     try:
         for chunk in raw_chunks:
             if not chunk:
                 continue
-            out = decompressor.decompress(chunk)
-            if out:
-                yield out
-        tail = decompressor.flush()
-        if tail:
+            pending = chunk
+            while pending:
+                out = decompressor.decompress(pending, max_output_chunk)
+                if out:
+                    yield out
+                pending = decompressor.unconsumed_tail
+        while True:
+            tail = decompressor.flush(max_output_chunk)
+            if not tail:
+                break
             yield tail
         if not decompressor.eof:
             raise BackupSourceError("truncated gzip stream from admin-api backup file")

@@ -51,33 +51,51 @@ def build_decryptor(encryption: EncryptionKind) -> StreamTransform:
     raise PipelineError(f"unsupported decryption mode: {encryption!r}")
 
 
-class _NQuadLineCounter:
-    """Incrementally count non-empty, non-comment N-Quad lines across arbitrary chunk boundaries."""
+_ASCII_WS_NON_NL = b" \t\r\x0b\x0c"
+_DEFAULT_MAX_DECOMPRESS_CHUNK = 65536
 
-    __slots__ = ("_pending", "count")
+
+class _NQuadLineCounter:
+    """Count non-empty, non-comment N-Quad lines in O(1) memory across arbitrary chunk boundaries."""
+
+    __slots__ = ("_state", "count")
 
     def __init__(self) -> None:
-        self._pending = b""
+        # 0 = at line start (only whitespace seen so far), 1 = in '#...' comment, 2 = in content line.
+        self._state = 0
         self.count = 0
-
-    def _account_line(self, line: bytes) -> None:
-        stripped = line.strip()
-        if stripped and not stripped.startswith(b"#"):
-            self.count += 1
 
     def feed(self, chunk: bytes) -> None:
         if not chunk:
             return
-        buf = self._pending + chunk
-        lines = buf.split(b"\n")
-        self._pending = lines.pop()
-        for line in lines:
-            self._account_line(line)
+        pos = 0
+        length = len(chunk)
+        while pos < length:
+            if self._state != 0:
+                nl = chunk.find(b"\n", pos)
+                if nl == -1:
+                    return
+                pos = nl + 1
+                self._state = 0
+                continue
+
+            nl = chunk.find(b"\n", pos)
+            end = length if nl == -1 else nl
+            idx = pos
+            while idx < end and chunk[idx] in _ASCII_WS_NON_NL:
+                idx += 1
+            if idx < end:
+                if chunk[idx] == 0x23:  # '#'
+                    self._state = 1
+                else:
+                    self._state = 2
+                    self.count += 1
+            if nl == -1:
+                return
+            pos = nl + 1
+            self._state = 0
 
     def finish(self) -> int:
-        if self._pending:
-            self._account_line(self._pending)
-            self._pending = b""
         return self.count
 
 
@@ -124,40 +142,86 @@ class _GzipStreamCompressor:
         return self._comp.flush()
 
 
+class _BoundedDecompressor(Protocol):
+    """Streaming decompressor yielding bounded output chunks."""
+
+    def update_chunks(self, data: bytes, max_output_chunk: int) -> Iterator[bytes]: ...
+
+    def finalize_chunks(self, max_output_chunk: int) -> Iterator[bytes]: ...
+
+
+class _NoOpDecompressor:
+    def update_chunks(self, data: bytes, max_output_chunk: int) -> Iterator[bytes]:
+        if not data:
+            return
+        for start in range(0, len(data), max_output_chunk):
+            yield data[start : start + max_output_chunk]
+
+    def finalize_chunks(self, max_output_chunk: int) -> Iterator[bytes]:
+        _ = max_output_chunk
+        return iter(())
+
+
 class _ZstdStreamDecompressor:
     def __init__(self) -> None:
         self._decomp = zstd.ZstdDecompressor()
 
-    def update(self, data: bytes) -> bytes:
+    def update_chunks(self, data: bytes, max_output_chunk: int) -> Iterator[bytes]:
+        if not data:
+            return
         try:
-            return self._decomp.decompress(data)
-        except zstd.ZstdError as exc:
+            out = self._decomp.decompress(data, max_length=max_output_chunk)
+            if out:
+                yield out
+            while not self._decomp.eof and not self._decomp.needs_input:
+                out = self._decomp.decompress(b"", max_length=max_output_chunk)
+                if not out:
+                    break
+                yield out
+        except (zstd.ZstdError, EOFError) as exc:
             raise PipelineError(f"zstd decompression failed: {exc}") from exc
 
-    def finalize(self) -> bytes:
+    def finalize_chunks(self, max_output_chunk: int) -> Iterator[bytes]:
+        try:
+            while not self._decomp.eof and not self._decomp.needs_input:
+                out = self._decomp.decompress(b"", max_length=max_output_chunk)
+                if not out:
+                    break
+                yield out
+        except (zstd.ZstdError, EOFError) as exc:
+            raise PipelineError(f"zstd decompression failed: {exc}") from exc
         if not self._decomp.eof:
             raise PipelineError("truncated zstd stream (EOF frame marker missing)")
-        return b""
 
 
 class _GzipStreamDecompressor:
     def __init__(self) -> None:
         self._decomp = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
 
-    def update(self, data: bytes) -> bytes:
+    def update_chunks(self, data: bytes, max_output_chunk: int) -> Iterator[bytes]:
+        if not data:
+            return
         try:
-            return self._decomp.decompress(data)
+            pending = data
+            while pending:
+                out = self._decomp.decompress(pending, max_output_chunk)
+                if out:
+                    yield out
+                pending = self._decomp.unconsumed_tail
         except zlib.error as exc:
             raise PipelineError(f"gzip decompression failed: {exc}") from exc
 
-    def finalize(self) -> bytes:
+    def finalize_chunks(self, max_output_chunk: int) -> Iterator[bytes]:
         try:
-            tail = self._decomp.flush()
+            while True:
+                tail = self._decomp.flush(max_output_chunk)
+                if not tail:
+                    break
+                yield tail
         except zlib.error as exc:
             raise PipelineError(f"gzip stream flush failed: {exc}") from exc
         if not self._decomp.eof:
             raise PipelineError("truncated gzip stream (EOF trailer missing)")
-        return tail
 
 
 def _make_compressor(kind: CompressionKind, level: int) -> StreamTransform:
@@ -170,13 +234,13 @@ def _make_compressor(kind: CompressionKind, level: int) -> StreamTransform:
     raise PipelineError(f"unsupported compression: {kind!r}")
 
 
-def _make_decompressor(kind: CompressionKind) -> StreamTransform:
+def _make_decompressor(kind: CompressionKind) -> _BoundedDecompressor:
     if kind == "zstd":
         return _ZstdStreamDecompressor()
     if kind == "gzip":
         return _GzipStreamDecompressor()
     if kind == "none":
-        return NoOpTransform()
+        return _NoOpDecompressor()
     raise PipelineError(f"unsupported compression: {kind!r}")
 
 
@@ -263,49 +327,57 @@ def decode_and_verify_stream(
     pipeline: PipelineConfig | None = None,
     kms_client: Any | None = None,
 ) -> DecodeStats:
-    """Stream payload -> decrypt -> decompress -> optional sink while verifying dual SHA-256 digests."""
+    """Stream payload -> decrypt -> bounded decompress -> optional sink while enforcing byte ceilings & dual SHA-256."""
     payload_hasher = hashlib.sha256()
     plaintext_hasher = hashlib.sha256()
     payload_bytes = 0
     plaintext_bytes = 0
+    eff_pipeline = pipeline or PipelineConfig()
+    max_output_chunk = max(eff_pipeline.chunk_size, _DEFAULT_MAX_DECOMPRESS_CHUNK)
+
+    def _consume_plain(plain: bytes) -> None:
+        nonlocal plaintext_bytes
+        if not plain:
+            return
+        plaintext_bytes += len(plain)
+        if plaintext_bytes > manifest.plaintext_bytes:
+            raise IntegrityError(
+                f"decompressed plaintext exceeded declared manifest ceiling "
+                f"({plaintext_bytes} > {manifest.plaintext_bytes} bytes)"
+            )
+        plaintext_hasher.update(plain)
+        if sink is not None:
+            sink.write(plain)
 
     if manifest.encryption == "none":
         decryptor: StreamTransform = NoOpTransform()
     else:
         from perfectly_good_fuseki.backup.crypto import create_decryption_session
 
-        decryptor = create_decryption_session(manifest, pipeline or PipelineConfig(), kms_client=kms_client)
+        decryptor = create_decryption_session(manifest, eff_pipeline, kms_client=kms_client)
     decompressor = _make_decompressor(manifest.compression)
     for chunk in payload_chunks:
         if not chunk:
             continue
-        payload_hasher.update(chunk)
         payload_bytes += len(chunk)
+        if payload_bytes > manifest.payload_bytes:
+            raise IntegrityError(
+                f"payload stream exceeded declared manifest ceiling ({payload_bytes} > {manifest.payload_bytes} bytes)"
+            )
+        payload_hasher.update(chunk)
 
         decrypted = decryptor.update(chunk)
         if decrypted:
-            plain = decompressor.update(decrypted)
-            if plain:
-                plaintext_hasher.update(plain)
-                plaintext_bytes += len(plain)
-                if sink is not None:
-                    sink.write(plain)
+            for plain in decompressor.update_chunks(decrypted, max_output_chunk):
+                _consume_plain(plain)
 
     tail_dec = decryptor.finalize()
     if tail_dec:
-        plain = decompressor.update(tail_dec)
-        if plain:
-            plaintext_hasher.update(plain)
-            plaintext_bytes += len(plain)
-            if sink is not None:
-                sink.write(plain)
+        for plain in decompressor.update_chunks(tail_dec, max_output_chunk):
+            _consume_plain(plain)
 
-    tail_plain = decompressor.finalize()
-    if tail_plain:
-        plaintext_hasher.update(tail_plain)
-        plaintext_bytes += len(tail_plain)
-        if sink is not None:
-            sink.write(tail_plain)
+    for tail_plain in decompressor.finalize_chunks(max_output_chunk):
+        _consume_plain(tail_plain)
 
     got_payload_sha = payload_hasher.hexdigest()
     got_plaintext_sha = plaintext_hasher.hexdigest()
