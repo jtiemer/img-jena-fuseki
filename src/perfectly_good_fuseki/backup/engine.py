@@ -340,6 +340,7 @@ def run_backup(
         ds_started_at = (now or datetime.now(UTC)).astimezone(UTC)
         rpo_created_at = ds_started_at - RPO_BACKDATE_DELTA
         tier, retain_until = resolve_tier(cfg.retention, ds_started_at, explicit_tier=eff_tier)
+        run_id = uuid.uuid4().hex[:8]
         payload_key = build_payload_key(
             ds,
             rpo_created_at,
@@ -348,6 +349,7 @@ def run_backup(
             prefix=eff_target_prefix,
             encryption=cfg.pipeline.encryption,
             source_host=eff_host,
+            run_id=run_id,
         )
         manifest_key = manifest_key_for_payload(payload_key)
 

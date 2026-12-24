@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import importlib
+import uuid
 from collections.abc import Iterable, Iterator
 from datetime import UTC
 from typing import Any
@@ -197,9 +198,17 @@ class AzureBlobBackupTarget:
             raise TargetError(_format_azure_error("UploadBlob", self._config.container, safe_key, exc)) from exc
         return len(data)
 
-    def _stage_block(self, blob_client: Any, safe_key: str, block_num: int, block_bytes: bytes) -> str:
+    def _stage_block(
+        self,
+        blob_client: Any,
+        safe_key: str,
+        upload_token: str,
+        block_num: int,
+        block_bytes: bytes,
+    ) -> str:
         # Azure requires all Block IDs in a blob to be base64-encoded strings of identical length.
-        block_id = base64.b64encode(f"pgf-{block_num:08d}".encode("ascii")).decode("ascii")
+        # Include a per-upload random token so retried/overlapping uploads never clobber uncommitted blocks.
+        block_id = base64.b64encode(f"pgf-{upload_token}-{block_num:08d}".encode("ascii")).decode("ascii")
         stage_kwargs: dict[str, Any] = {}
         if self._config.encryption_scope is not None:
             stage_kwargs["encryption_scope"] = self._config.encryption_scope
@@ -213,6 +222,7 @@ class AzureBlobBackupTarget:
 
     def put_stream(self, key: str, chunks: Iterable[bytes], metadata: PutObjectMetadata) -> int:
         safe_key = sanitize_object_key(key)
+        upload_token = uuid.uuid4().hex[:8]
         buf = bytearray()
         blob_client: Any | None = None
         block_ids: list[str] = []
@@ -227,7 +237,9 @@ class AzureBlobBackupTarget:
                 del buf[: self._block_size]
                 if blob_client is None:
                     blob_client = self._container_client.get_blob_client(safe_key)
-                block_ids.append(self._stage_block(blob_client, safe_key, len(block_ids) + 1, block_bytes))
+                block_ids.append(
+                    self._stage_block(blob_client, safe_key, upload_token, len(block_ids) + 1, block_bytes)
+                )
                 total += len(block_bytes)
 
         if blob_client is None:
@@ -235,7 +247,7 @@ class AzureBlobBackupTarget:
 
         if buf:
             tail = bytes(buf)
-            block_ids.append(self._stage_block(blob_client, safe_key, len(block_ids) + 1, tail))
+            block_ids.append(self._stage_block(blob_client, safe_key, upload_token, len(block_ids) + 1, tail))
             total += len(tail)
 
         commit_kwargs = self._build_commit_kwargs(metadata)

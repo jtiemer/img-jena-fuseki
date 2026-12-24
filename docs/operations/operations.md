@@ -12,6 +12,16 @@ The built-in `HEALTHCHECK` polls `/$/ping` every 30s (`http://127.0.0.1:3030/$/p
 curl -fsS http://localhost:3030/$/ping
 ```
 
+`/$/ping` is a **liveness** probe (confirms Jetty and Fuseki are responsive). For orchestrator **readiness** probes
+that also verify TDB2 dataset availability, run an authenticated lightweight `ASK {}` query with `ro_user`:
+
+```bash
+curl -fsS -u "ro_user:${RO_USER_PASSWORD}" \
+  -H "Content-Type: application/sparql-query" \
+  --data "ASK {}" \
+  http://localhost:3030/default/query
+```
+
 
 ## Transport Security (TLS/mTLS) & DMZ Reverse Proxy
 
@@ -70,7 +80,9 @@ Alternative source modes:
   against a stopped container's volume.
 - `--all-datasets`: discovers all active datasets via `GET /$/datasets` (requires `admin` credentials).
 
-Configuration precedence is **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file (`--config`)**. Config
+Configuration precedence is **CLI flags > `PGFUSEKI_BACKUP_*` env vars > YAML/TOML config file (`--config`)**. TOML
+configs work with zero extra dependencies via Python stdlib `tomllib`; for `.yaml`/`.yml` config files, install the
+optional YAML extra (`pip install 'perfectly-good-fuseki[yaml]'`, included in `uv sync --group dev`). Config
 files reject plaintext passwords (use `env://VAR` or `file:///path` secret references) and unknown keys fail closed.
 Unified GFS retention schedules (`retention.tiers`: `yearly` / `monthly` / `weekly` / `daily` with `match`,
 `retain_days`, `keep_count`, `lock_mode`, `storage_class`) resolve automatically in `retention.timezone` or can be
@@ -78,9 +90,10 @@ overridden with `--tier <name>` / `PGFUSEKI_BACKUP_TIER`.
 
 Each dataset backup captures its own per-dataset start timestamp right before opening the MVCC read transaction,
 conservatively backdates the filename and manifest `created_at` by **1 minute** (so the RPO label never overstates
-snapshot coverage), records exact `started_at`/`completed_at` in the manifest, and embeds `source_host` (default:
-sanitized local hostname, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` / `--source-host`):
-`<prefix>/<dataset>/<YYYY>/<MM>/<DD>/<dataset>_<source_host>_<YYYYMMDDTHHMMSSZ>_<tier>.nq.zst[.enc]`.
+snapshot coverage), records exact `started_at`/`completed_at` in the manifest, appends a unique per-run ID, and embeds
+`source_host` (default: sanitized local hostname, overridable via `source.host` / `PGFUSEKI_BACKUP_SOURCE_HOST` /
+`--source-host`):
+`<prefix>/<dataset>/<YYYY>/<MM>/<DD>/<dataset>_<source_host>_<YYYYMMDDTHHMMSSZ>_<tier>_<run_id>.nq.zst[.enc]`.
 
 ### AWS S3 Target with Object Lock WORM (`--target-type s3`)
 
@@ -106,7 +119,8 @@ pgfuseki data backup --url http://127.0.0.1:3030 --dataset default \
 
 ### Azure Blob Storage / ADLS Gen2 Target (`--target-type azure-blob`)
 
-Install the optional Azure dependency (`pip install 'perfectly-good-fuseki[azure]'`, included in `uv sync --group dev`)
+Install the optional Azure extra (`pip install 'perfectly-good-fuseki[azure]'`, which bundles both `azure-storage-blob`
+and `azure-identity` for Managed/Workload Identity and is included in `uv sync --group dev`)
 to stream backups to Azure Blob Storage / ADLS Gen2 containers with strictly append-only creation (`overwrite=False` /
 `If-None-Match: *`), bounded-memory Block Blob staging (`stage_block` + `commit_block_list`), GFS Blob Index Tags +
 metadata, access tier mapping (`Hot` / `Cool` / `Cold` / `Archive`), optional CMK `encryption_scope`, and version-level
@@ -164,11 +178,29 @@ pgfuseki data restore --mode cold --target-dir ./backups --dataset default \
 pgfuseki data restore --mode cold --target-dir ./backups --dev
 ```
 
+- **Cold-restore disk headroom**: cold restore stages the verified uncompressed N-Quads in a private `0700`/`0600`
+  host temporary directory (`TMPDIR`) and builds a fresh TDB2 + Lucene staging directory on `/fuseki/data` alongside
+  the existing live dataset before swapping. Plan for roughly **2×–3× the dataset's on-disk size** in free space across
+  `TMPDIR` and `/fuseki/data` during recovery.
+
 ### Opt-In Live Restore (`--mode live`)
 
 Streams verified N-Quads via `PUT /{dataset}/data` (`rw_user` or `admin`). Because Jena's `TextDataset` does **not**
 clear or deduplicate Lucene documents on bulk `PUT`, `--mode live` fails closed unless `--allow-stale-lucene` is passed
 explicitly (run offline `jena.textindexer` afterward if Lucene is enabled).
+
+### Full-Service DR Checklist
+
+RDF snapshots cover dataset quads only. For complete service recovery onto a clean host or cluster, also version and
+protect:
+
+1. **Service configuration**: custom `config/config.ttl` (assembler, datasets, Lucene entity map) and `config/jetty.xml`
+   (if overridden).
+2. **Identity & RBAC**: custom `config/shiro.ini` password hashes and/or enterprise IdP role-mapping env vars
+   (`AUTH_MODE`, `JWT_*`, `AUTH_ROLE_MAP_*`).
+3. **Cryptographic material**: TLS/mTLS keystores/PEMs and offline **X25519 private keys** (or KMS decrypt IAM role
+   access) required to decrypt client-side encrypted backups.
+4. **Pinned runtime artifact**: the exact `ghcr.io/jtiemer/pgfuseki:<version>@sha256:...` digest deployed in production.
 
 ## Authentication & Authorization
 

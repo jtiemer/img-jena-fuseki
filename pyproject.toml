@@ -21,6 +21,10 @@ crypto = [
 ]
 azure = [
     "azure-storage-blob>=12.24",
+    "azure-identity>=1.19",
+]
+yaml = [
+    "pyyaml>=6.0",
 ]
 
 [project.urls]
@@ -36,6 +40,7 @@ pgf = "perfectly_good_fuseki.cli:main"
 dev = [
     "boto3>=1.35",
     "azure-storage-blob>=12.24",
+    "azure-identity>=1.19",
     "cryptography>=44.0",
     "commitizen>=4.10.1",
     "pre-commit>=4.3.0",

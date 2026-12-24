@@ -82,6 +82,8 @@ class _FakeS3Client:
     def put_object(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("put_object", kwargs))
         bucket, key, body = kwargs["Bucket"], kwargs["Key"], kwargs["Body"]
+        if kwargs.get("IfNoneMatch") == "*" and (bucket, key) in self.objects:
+            raise _FakeS3Error(412, "PreconditionFailed", "At least one of the pre-conditions did not hold.")
         self.objects[(bucket, key)] = bytes(body)
         self.object_meta[(bucket, key)] = {k: v for k, v in kwargs.items() if k != "Body"}
         return {"ETag": f'"single-{len(body)}"'}
@@ -108,10 +110,12 @@ class _FakeS3Client:
         self.calls.append(("complete_multipart_upload", kwargs))
         uid = kwargs["UploadId"]
         upload = self.uploads.pop(uid)
+        bucket, key = kwargs["Bucket"], kwargs["Key"]
+        if kwargs.get("IfNoneMatch") == "*" and (bucket, key) in self.objects:
+            raise _FakeS3Error(412, "PreconditionFailed", "At least one of the pre-conditions did not hold.")
         assembled = bytearray()
         for part in kwargs["MultipartUpload"]["Parts"]:
             assembled.extend(upload["parts"][part["PartNumber"]])
-        bucket, key = kwargs["Bucket"], kwargs["Key"]
         self.objects[(bucket, key)] = bytes(assembled)
         self.object_meta[(bucket, key)] = dict(upload["meta"])
         return {"ETag": '"completed"', "VersionId": "v-mp-1"}
@@ -354,18 +358,24 @@ def test_s3_target_single_part_write_only_worm_tags_and_sse() -> None:
     assert put_kwargs["SSEKMSKeyId"] == "arn:aws:kms:eu-central-1:123456789012:key/test"
     assert put_kwargs["ObjectLockMode"] == "COMPLIANCE"
     assert put_kwargs["ObjectLockRetainUntilDate"] == retain_until
+    assert put_kwargs["IfNoneMatch"] == "*"
     assert dict(urllib.parse.parse_qsl(put_kwargs["Tagging"])) == {
         "tier": "monthly",
         "dataset": "default",
         "env": "prod",
     }
 
+    # Create-only guard (#180): overwriting an existing key fails closed with HTTP 412 PreconditionFailed.
+    with pytest.raises(TargetError, match="HTTP 412 PreconditionFailed"):
+        target.put_bytes("prod/default/2026/12/22/snap.nq.zst", b"overwrite-attempt", meta)
+    assert fake.objects[("worm-backups", "prod/default/2026/12/22/snap.nq.zst")] == b"hello world"
+
     # lock_mode=NONE omits ObjectLock headers cleanly.
     unlocked_meta = PutObjectMetadata(
         content_type="application/json", tier="daily", dataset="default", lock_mode="NONE"
     )
     target.put_bytes("prod/default/2026/12/22/snap.nq.zst.manifest.json", b"{}", unlocked_meta)
-    unlocked_kwargs = fake.calls[1][1]
+    unlocked_kwargs = fake.calls[-1][1]
     assert "ObjectLockMode" not in unlocked_kwargs
     assert "ObjectLockRetainUntilDate" not in unlocked_kwargs
 
@@ -427,7 +437,13 @@ def test_s3_target_streaming_multipart_upload_and_failure_abort() -> None:
 
     part_lens = [kw["Len"] for op, kw in fake.calls if op == "upload_part"]
     assert part_lens == [part_size, part_size, 1024 * 1024]
+    complete_kwargs = next(kw for op, kw in fake.calls if op == "complete_multipart_upload")
+    assert complete_kwargs["IfNoneMatch"] == "*"
     assert fake.objects[("multi-bucket", "default/2026/12/22/big.nq.zst")] == one_mib * 11
+
+    # Create-only guard on multipart completion rejects overwriting an existing key (#180).
+    with pytest.raises(TargetError, match="HTTP 412 PreconditionFailed"):
+        target.put_stream("default/2026/12/22/big.nq.zst", chunks, meta)
 
     # Failure during part 2 triggers best-effort abort; even if abort raises AccessDenied, original error wins.
     failing_fake = _FakeS3Client(write_only=True, fail_on_part=2, fail_abort=True)

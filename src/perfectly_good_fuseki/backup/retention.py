@@ -1,12 +1,21 @@
 """Opt-in non-WORM retention pruning and S3 Lifecycle policy JSON generation (#33)."""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
 from perfectly_good_fuseki.backup.config import BackupConfig, RetentionConfig, RetentionTier, validate_prefix
 from perfectly_good_fuseki.backup.engine import emit_log
-from perfectly_good_fuseki.backup.targets import BackupEntry, BackupTarget, TargetError, create_target
+from perfectly_good_fuseki.backup.manifest import ManifestError
+from perfectly_good_fuseki.backup.pipeline import PipelineError, decode_and_verify_stream
+from perfectly_good_fuseki.backup.targets import (
+    BackupEntry,
+    BackupTarget,
+    FilesystemBackupTarget,
+    TargetError,
+    create_target,
+)
 
 
 @runtime_checkable
@@ -57,40 +66,61 @@ class PruneResult:
         }
 
 
+def _extract_prefix_scope(entry: BackupEntry) -> str:
+    """Extract the storage prefix preceding `<dataset>/<YYYY>/<MM>/<DD>/` so independent prefixes stay isolated."""
+    ds = re.escape(entry.manifest.dataset)
+    match = re.match(rf"^(?:(?P<prefix>.+)/)?{ds}/\d{{4}}/\d{{2}}/\d{{2}}/", entry.manifest_key)
+    if match and match.group("prefix"):
+        return match.group("prefix")
+    return ""
+
+
 def plan_prune(
     entries: list[BackupEntry],
     retention: RetentionConfig,
     *,
     now: datetime | None = None,
+    usable_manifest_keys: set[str] | None = None,
 ) -> tuple[list[PruneDecision], list[PruneDecision]]:
     """Evaluate GFS retention rules against discovered manifests and return `(kept, pruned)` decisions.
 
-    Enforces `retention.min_keep_per_dataset >= 1` unconditionally as a safety floor per dataset.
+    Enforces `retention.min_keep_per_dataset >= 1` unconditionally per `(prefix, dataset)` scope.
+    When `usable_manifest_keys` is provided, manifests whose payloads are missing, truncated, or
+    fail verification are excluded from counting toward `min_keep_per_dataset` and `keep_count`
+    so broken backups can never displace valid older snapshots (#181).
     """
     now_utc = (now or datetime.now(UTC)).astimezone(UTC)
     tier_map: dict[str, RetentionTier] = {t.name: t for t in retention.tiers}
 
-    by_dataset: dict[str, list[BackupEntry]] = {}
+    by_scope: dict[tuple[str, str], list[BackupEntry]] = {}
     for entry in entries:
-        by_dataset.setdefault(entry.manifest.dataset, []).append(entry)
+        scope_key = (_extract_prefix_scope(entry), entry.manifest.dataset)
+        by_scope.setdefault(scope_key, []).append(entry)
 
     kept: list[PruneDecision] = []
     pruned: list[PruneDecision] = []
 
-    for ds_name in sorted(by_dataset):
+    for scope_key in sorted(by_scope):
         ds_entries = sorted(
-            by_dataset[ds_name],
+            by_scope[scope_key],
             key=lambda e: (e.manifest.created_at_dt, e.manifest_key),
             reverse=True,
         )
+        usable_seen = 0
         tier_counts: dict[str, int] = {}
-        for ds_rank, entry in enumerate(ds_entries):
+        for entry in ds_entries:
+            if usable_manifest_keys is not None and entry.manifest_key not in usable_manifest_keys:
+                kept.append(PruneDecision(entry=entry, action="keep", reason="unusable_payload_excluded_from_floor"))
+                continue
+
+            usable_rank = usable_seen
+            usable_seen += 1
             tier_name = entry.manifest.tier
             tier_rank = tier_counts.get(tier_name, 0)
             tier_counts[tier_name] = tier_rank + 1
 
-            # Unconditional per-dataset safety floor: never prune the newest `min_keep_per_dataset` backups.
-            if ds_rank < retention.min_keep_per_dataset:
+            # Unconditional per-(prefix, dataset) safety floor: never prune the newest usable backups.
+            if usable_rank < retention.min_keep_per_dataset:
                 kept.append(PruneDecision(entry=entry, action="keep", reason="min_keep_per_dataset_floor"))
                 continue
 
@@ -122,6 +152,7 @@ def prune_backups(
     dataset: str | None = None,
     now: datetime | None = None,
     dry_run: bool = False,
+    verify: bool = False,
 ) -> PruneResult:
     """Prune expired backups on non-WORM targets according to `cfg.retention`."""
     eff_target = target if target is not None else create_target(cfg.target)
@@ -132,7 +163,46 @@ def prune_backups(
         )
 
     entries = eff_target.list_manifests(dataset=dataset)
-    kept, pruned = plan_prune(entries, cfg.retention, now=now)
+    usable_manifest_keys: set[str] | None = None
+    if verify:
+        usable_manifest_keys = set()
+        for entry in entries:
+            try:
+                decode_and_verify_stream(
+                    eff_target.get_stream(entry.payload_key, chunk_size=cfg.pipeline.chunk_size),
+                    entry.manifest,
+                    sink=None,
+                    pipeline=cfg.pipeline,
+                )
+            except (TargetError, PipelineError, ManifestError, OSError) as exc:
+                emit_log(
+                    cfg.log_format,
+                    "WARNING",
+                    "prune.unusable_payload",
+                    dataset=entry.manifest.dataset,
+                    manifest_key=entry.manifest_key,
+                    payload_key=entry.payload_key,
+                    reason=str(exc),
+                )
+            else:
+                usable_manifest_keys.add(entry.manifest_key)
+    elif isinstance(eff_target, FilesystemBackupTarget):
+        usable_manifest_keys = set()
+        for entry in entries:
+            if eff_target.payload_is_usable(entry):
+                usable_manifest_keys.add(entry.manifest_key)
+            else:
+                emit_log(
+                    cfg.log_format,
+                    "WARNING",
+                    "prune.unusable_payload",
+                    dataset=entry.manifest.dataset,
+                    manifest_key=entry.manifest_key,
+                    payload_key=entry.payload_key,
+                    reason="payload missing or size mismatch",
+                )
+
+    kept, pruned = plan_prune(entries, cfg.retention, now=now, usable_manifest_keys=usable_manifest_keys)
 
     bytes_reclaimed = 0
     for decision in pruned:

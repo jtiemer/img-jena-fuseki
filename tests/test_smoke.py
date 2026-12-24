@@ -195,12 +195,15 @@ def test_release_workflow_enforces_immutable_multiarch_ghcr_publish_and_least_pr
 
     publish = jobs["publish-release"]
     assert set(publish["needs"]) == {"prepare-release", "container-matrix"}
+    assert publish["concurrency"] == {"group": "release-publish", "cancel-in-progress": False}
     assert publish["permissions"] == {
         "contents": "write",
         "packages": "write",
         "id-token": "write",
         "attestations": "write",
     }
+    assert "compute_release_floating_tags" in raw
+    assert "refusing to overwrite" in raw
     assert "docker buildx imagetools create" in raw
     assert "docker buildx imagetools inspect --format '{{.Manifest.Digest}}'" in raw
     assert "index .RepoDigests 0" not in raw
@@ -210,3 +213,37 @@ def test_release_workflow_enforces_immutable_multiarch_ghcr_publish_and_least_pr
     assert "release-sbom-amd64" in raw and "release-sbom-arm64" in raw
     assert "docker/login-action@" in raw
     assert '--title "pgfuseki ${TAG}"' in raw
+
+
+def test_pyproject_declares_complete_azure_and_yaml_extras() -> None:
+    pyproject = tomllib.loads((ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = pyproject["project"]["optional-dependencies"]
+    assert any(dep.startswith("azure-storage-blob") for dep in extras["azure"])
+    assert any(dep.startswith("azure-identity") for dep in extras["azure"])
+    assert any(dep.startswith("pyyaml") for dep in extras["yaml"])
+    dev_deps = pyproject["dependency-groups"]["dev"]
+    assert any(dep.startswith("azure-identity") for dep in dev_deps)
+
+
+def test_compute_release_floating_tags_is_monotonic() -> None:
+    import pytest
+
+    from perfectly_good_fuseki.version import compute_release_floating_tags
+
+    # Normal newest 0.x release -> minor + latest (no major tag for 0.x).
+    assert compute_release_floating_tags("0.3.0", ["v0.1.0", "v0.2.0", "v0.2.1"]) == ["0.3", "latest"]
+    # Normal newest >=1.0 release -> minor + major + latest.
+    assert compute_release_floating_tags("1.2.0", ["v0.3.0", "v1.1.0"]) == ["1.2", "1", "latest"]
+    # Prerelease never moves floating tags.
+    assert compute_release_floating_tags("0.4.0-rc.1", ["v0.3.0"]) == []
+    # Backport on older minor line (0.2.2 while 0.3.0 exists) moves :0.2 ONLY, never regresses :latest.
+    assert compute_release_floating_tags("0.2.2", ["v0.2.0", "v0.2.1", "v0.3.0"]) == ["0.2"]
+    # Rerun of an already-superseded patch (0.2.0 while 0.2.1 exists) moves no floating tags.
+    assert compute_release_floating_tags("0.2.0", ["v0.2.0", "v0.2.1", "v0.3.0"]) == []
+    # Backport on older major line (1.4.2 while 2.0.0 exists) moves :1.4 and :1, never :latest.
+    assert compute_release_floating_tags("1.4.2", ["v1.4.1", "v2.0.0"]) == ["1.4", "1"]
+    # Prerelease tags in history do not block stable promotion.
+    assert compute_release_floating_tags("0.3.0", ["v0.4.0-rc.1", "v0.2.0"]) == ["0.3", "latest"]
+
+    with pytest.raises(ValueError, match="invalid SemVer"):
+        compute_release_floating_tags("not-a-version", [])

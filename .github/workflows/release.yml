@@ -56,6 +56,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       minor_tag: ${{ steps.meta.outputs.minor_tag }}
       major_tag: ${{ steps.meta.outputs.major_tag }}
+      floating_tags: ${{ steps.meta.outputs.floating_tags }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       fuseki_version: ${{ steps.meta.outputs.fuseki_version }}
       temurin_base: ${{ steps.meta.outputs.temurin_base }}
@@ -84,8 +85,9 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           uv run python -c "
-          import os, re, tomllib
+          import os, re, subprocess, tomllib
           from pathlib import Path
+          from perfectly_good_fuseki.version import compute_release_floating_tags
 
           tag = os.environ['TAG'].strip()
           cz_ver = tomllib.loads(Path('.cz.toml').read_text(encoding='utf-8'))['tool']['commitizen']['version']
@@ -100,6 +102,9 @@ jobs:
           is_prerelease = 'true' if pre else 'false'
           minor_tag = f'{major}.{minor}'
           major_tag = major if int(major) >= 1 else ''
+          existing_tags = subprocess.check_output(['git', 'tag', '-l', 'v*'], text=True).splitlines()
+          floating_tags = compute_release_floating_tags(cz_ver, existing_tags)
+          floating_tags_str = ' '.join(floating_tags)
 
           fuseki_env = Path('fuseki-versions.env').read_text(encoding='utf-8')
           fm = re.search(r'^FUSEKI_VERSION=(.+)$', fuseki_env, flags=re.MULTILINE)
@@ -119,12 +124,13 @@ jobs:
               out.write(f'version={cz_ver}\n')
               out.write(f'minor_tag={minor_tag}\n')
               out.write(f'major_tag={major_tag}\n')
+              out.write(f'floating_tags={floating_tags_str}\n')
               out.write(f'is_prerelease={is_prerelease}\n')
               out.write(f'fuseki_version={fuseki_version}\n')
               out.write(f'temurin_base={from_refs[0]}\n')
               out.write(f'alpine_base={from_refs[1]}\n')
 
-          print(f'Verified release tag {tag} == .cz.toml == pyproject.toml ({cz_ver})')
+          print(f'Verified release tag {tag} == .cz.toml == pyproject.toml ({cz_ver}); floating_tags={floating_tags}')
           "
 
       - name: Build Source Archive & Checksums
@@ -253,6 +259,9 @@ jobs:
     name: Publish Multi-Arch Image & GitHub Release
     needs: [prepare-release, container-matrix]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       packages: write
@@ -301,8 +310,7 @@ jobs:
         env:
           IMAGE_REF: ${{ steps.registry.outputs.image_ref }}
           VERSION: ${{ needs.prepare-release.outputs.version }}
-          MINOR_TAG: ${{ needs.prepare-release.outputs.minor_tag }}
-          MAJOR_TAG: ${{ needs.prepare-release.outputs.major_tag }}
+          FLOATING_TAGS: ${{ needs.prepare-release.outputs.floating_tags }}
           IS_PRERELEASE: ${{ needs.prepare-release.outputs.is_prerelease }}
         run: |
           set -euo pipefail
@@ -332,17 +340,24 @@ jobs:
           echo "Verified amd64 digest: ${AMD64_DIGEST}"
           echo "Verified arm64 digest: ${ARM64_DIGEST}"
 
+          # Immutability guard (#185): never overwrite an already-published exact :X.Y.Z tag with different digests.
+          if EXISTING_INSPECT="$(docker buildx imagetools inspect "${IMAGE_REF}:${VERSION}" 2>/dev/null)"; then
+            if printf '%s\n' "${EXISTING_INSPECT}" | grep -q "${AMD64_SHA}" && \
+               printf '%s\n' "${EXISTING_INSPECT}" | grep -q "${ARM64_SHA}"; then
+              echo "Tag ${IMAGE_REF}:${VERSION} already exists with identical amd64/arm64 digests (idempotent retry)."
+            else
+              echo "ERROR: immutable tag ${IMAGE_REF}:${VERSION} already exists with different digests; refusing to overwrite." >&2
+              exit 1
+            fi
+          fi
+
           TAGS=("${IMAGE_REF}:${VERSION}")
           PUBLISHED_TAGS=(":${VERSION}")
-          if [ "${IS_PRERELEASE}" != "true" ]; then
-            TAGS+=("${IMAGE_REF}:${MINOR_TAG}")
-            PUBLISHED_TAGS+=(":${MINOR_TAG}")
-            if [ -n "${MAJOR_TAG}" ]; then
-              TAGS+=("${IMAGE_REF}:${MAJOR_TAG}")
-              PUBLISHED_TAGS+=(":${MAJOR_TAG}")
-            fi
-            TAGS+=("${IMAGE_REF}:latest")
-            PUBLISHED_TAGS+=(":latest")
+          if [ "${IS_PRERELEASE}" != "true" ] && [ -n "${FLOATING_TAGS}" ]; then
+            for ftag in ${FLOATING_TAGS}; do
+              TAGS+=("${IMAGE_REF}:${ftag}")
+              PUBLISHED_TAGS+=(":${ftag}")
+            done
           fi
 
           IMAGETOOLS_ARGS=()

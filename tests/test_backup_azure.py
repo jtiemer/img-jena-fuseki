@@ -289,6 +289,16 @@ def test_azure_target_streaming_block_blob_staging_and_commit() -> None:
     assert commit_kw["standard_blob_tier"] == "Hot"
     assert fake.blobs["default/2026/12/22/big.nq.zst"] == half_mib * 5
 
+    # Per-upload random block IDs (#180): fixed base64 length and strictly disjoint across uploads.
+    first_block_ids = commit_kw["blocks"]
+    assert len({len(bid) for bid in first_block_ids}) == 1
+    fake.calls.clear()
+    total2 = target.put_stream("default/2026/12/22/big2.nq.zst", [half_mib] * 5, meta)
+    assert total2 == 5 * len(half_mib)
+    second_block_ids = fake.calls[-1][1]["blocks"]
+    assert len({len(bid) for bid in second_block_ids}) == 1
+    assert set(first_block_ids).isdisjoint(set(second_block_ids))
+
 
 def test_azure_list_verify_lifecycle_policy_cli_and_azurite_dep_check(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

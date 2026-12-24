@@ -136,6 +136,7 @@ class S3BackupTarget:
     def _put_single(self, safe_key: str, data: bytes, metadata: PutObjectMetadata) -> int:
         kwargs = self._build_write_kwargs(safe_key, metadata)
         kwargs["Body"] = data
+        kwargs["IfNoneMatch"] = "*"
         try:
             self._client.put_object(**kwargs)
         except TargetError:
@@ -213,6 +214,7 @@ class S3BackupTarget:
                     Key=safe_key,
                     UploadId=upload_id,
                     MultipartUpload={"Parts": parts},
+                    IfNoneMatch="*",
                 )
             except Exception as exc:
                 raise TargetError(
