@@ -10,6 +10,7 @@ from perfectly_good_fuseki.backup.manifest import BackupManifest
 
 STREAM_MAGIC = b"PGFENC01"
 STREAM_CHUNK_SIZE = 65536
+MAX_STREAM_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MiB hard safety ceiling per AEAD frame
 _GCM_TAG_LEN = 16
 _LEN_STRUCT = struct.Struct(">I")
 _NONCE_STRUCT = struct.Struct(">QI")
@@ -156,16 +157,29 @@ class ChunkedAeadEncryptor:
 class ChunkedAeadDecryptor:
     """Bounded-memory chunked AES-256-GCM streaming decryptor rejecting tamper, reorder, and truncation."""
 
-    def __init__(self, dek: bytes) -> None:
+    def __init__(self, dek: bytes, *, max_chunk_size: int = STREAM_CHUNK_SIZE) -> None:
         if len(dek) != 32:
             raise CryptoError(f"AES-256-GCM DEK must be 32 bytes (got {len(dek)})")
+        if isinstance(max_chunk_size, bool) or not isinstance(max_chunk_size, int):
+            raise CryptoError(f"invalid max_chunk_size: {max_chunk_size!r}")
+        if not (1 <= max_chunk_size <= MAX_STREAM_CHUNK_SIZE):
+            raise CryptoError(
+                f"invalid encrypted stream chunk_size {max_chunk_size} (expected 1..{MAX_STREAM_CHUNK_SIZE})"
+            )
         AESGCM, _, _, _, InvalidTag = _import_cryptography()
         self._aesgcm = AESGCM(dek)
         self._invalid_tag = InvalidTag
+        self._max_frame_len = max_chunk_size + _GCM_TAG_LEN
         self._buf = bytearray()
         self._counter = 0
         self._header_parsed = False
         self._finished = False
+
+    def _validate_frame_len(self, frame_len: int) -> None:
+        if frame_len < _GCM_TAG_LEN or frame_len > self._max_frame_len:
+            raise CryptoError(
+                f"invalid encrypted backup frame length {frame_len} (expected {_GCM_TAG_LEN}..{self._max_frame_len})"
+            )
 
     def _decrypt_frame(self, ct: bytes, *, is_final: bool) -> bytes:
         flag = 1 if is_final else 0
@@ -193,6 +207,7 @@ class ChunkedAeadDecryptor:
             if len(self._buf) < _LEN_STRUCT.size:
                 break
             frame_len = _LEN_STRUCT.unpack_from(self._buf, 0)[0]
+            self._validate_frame_len(frame_len)
             total_needed = _LEN_STRUCT.size + frame_len
             # Only decrypt as intermediate when we already have at least 1 byte of the NEXT frame.
             if len(self._buf) <= total_needed:
@@ -213,6 +228,7 @@ class ChunkedAeadDecryptor:
         if len(self._buf) < _LEN_STRUCT.size:
             raise CryptoError("truncated encrypted backup stream (missing final chunk length)")
         frame_len = _LEN_STRUCT.unpack_from(self._buf, 0)[0]
+        self._validate_frame_len(frame_len)
         total_needed = _LEN_STRUCT.size + frame_len
         if len(self._buf) != total_needed:
             raise CryptoError("truncated or corrupted encrypted backup stream (frame length mismatch)")
@@ -287,6 +303,9 @@ def create_decryption_session(
 ) -> ChunkedAeadDecryptor:
     """Unwrap the backup DEK using restore credentials and return a streaming AEAD decryptor."""
     meta = manifest.encryption_metadata
+    raw_chunk_size = meta.get("chunk_size", STREAM_CHUNK_SIZE)
+    if isinstance(raw_chunk_size, bool) or not isinstance(raw_chunk_size, int):
+        raise CryptoError(f"invalid chunk_size in manifest encryption_metadata: {raw_chunk_size!r}")
     if manifest.encryption == "x25519":
         if pipeline.x25519_private_key is None:
             raise CryptoError("pipeline.x25519_private_key is required to decrypt 'x25519' backups")
@@ -305,7 +324,7 @@ def create_decryption_session(
             dek = AESGCM(kek).decrypt(b"\x00" * 12, wrapped_dek, eph_pub_raw)
         except InvalidTag as exc:
             raise CryptoError("failed to unwrap X25519 DEK (wrong private key or tampered manifest)") from exc
-        return ChunkedAeadDecryptor(dek)
+        return ChunkedAeadDecryptor(dek, max_chunk_size=raw_chunk_size)
 
     if manifest.encryption == "aws-kms":
         wrapped_b64 = meta.get("wrapped_dek_b64")
@@ -322,6 +341,6 @@ def create_decryption_session(
         except Exception as exc:
             raise CryptoError(f"AWS KMS Decrypt failed: {exc}") from exc
         dek = bytes(resp["Plaintext"])
-        return ChunkedAeadDecryptor(dek)
+        return ChunkedAeadDecryptor(dek, max_chunk_size=raw_chunk_size)
 
     raise CryptoError(f"unsupported encryption mode for decryption: {manifest.encryption!r}")
