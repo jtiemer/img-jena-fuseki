@@ -162,7 +162,7 @@ enforces an explicit, fail-closed trust model:
 
 ## Verification Strategy (3 Authentic Security Topologies)
 
-To verify real proxy/TLS/auth interactions without `podman-compose` vs. `docker compose` CI drift, `tests/test_integration.py`
+To verify real proxy/TLS/auth interactions without `podman-compose` vs. `docker compose` CI drift, `tests/integration/`
 orchestrates a **pinned multi-arch `caddy:2.11.9-alpine` reverse-proxy container** (pinned in `ci-tools.env` with a
 local-first `caddy_image` fixture) bridged to `pgfuseki` over an **`--internal` container network** (zero published
 Fuseki host ports in Modes B and C):

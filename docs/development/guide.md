@@ -16,7 +16,7 @@ Guidelines for developing and contributing to this repository.
 |---|---|
 | `config/` | Default Fuseki config (`config.ttl`), authentication (`shiro.ini`), logging (`log4j2.xml`) |
 | `src/` | Repo-local Python dev CLI & backup engine (`perfectly_good_fuseki/`) and Java Shiro `2.2.1` auth plugin (`shiro-auth/`) |
-| `tests/` | Offline unit/smoke `pytest` suite (`test_*.py`), container integration suite (`test_integration.py`), local-first dep/image preflight (`dep_check.py`), and capability registry (`capabilities.yaml`) |
+| `tests/` | Offline unit/smoke `pytest` suite (`test_*.py`), domain-focused container integration suites (`integration/test_*.py`), Java Shiro unit tests (`shiro_auth/`), local-first dep/image preflight (`dep_check.py`), and capability registry (`capabilities.yaml`) |
 | `docs/` | Feature catalog (`FEATURES.md`), numbered ADRs (`architecture/001-*.md`, `002-*.md`), operator guides (`operations/`), and development guide |
 | `certs/` | Corporate CA certificates for TLS interception proxies |
 

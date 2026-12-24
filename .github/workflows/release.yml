@@ -231,6 +231,8 @@ jobs:
           " "${SBOM_OUT}"
 
       - name: Run Integration Tests (${{ matrix.target.arch }})
+        env:
+          PGFUSEKI_REQUIRE_ALL_CAPABILITIES: "true"
         run: uv run pytest -m integration -v
 
       - name: Upload Verified Image Artifact (${{ matrix.target.arch }})
