@@ -34,14 +34,14 @@ For architecture rationale and enterprise SSO ([enterprise-identity.md](enterpri
 | `TLS_KEYSTORE_PASSWORD_FILE` | *(unset)* | Path to secret file (`:ro`) | **Preferred** for Kubernetes/Podman secrets. Trailing newline stripped. |
 | `TLS_KEYSTORE_PASSWORD` | *(unset)* | String | Env-var fallback when a secret file is not available. |
 | `TLS_KEYSTORE_TYPE` | *(auto)* | `PKCS12` \| `JKS` | Auto-detected from `.jks` extension, otherwise `PKCS12`. |
-| `TLS_CLIENT_AUTH` | `none` | `none` \| `want` \| `need` | Enables mutual TLS (mTLS). `need` rejects any client without a trusted client cert. |
+| `TLS_CLIENT_AUTH` | `none` | `none` \| `want` \| `need` | Enables mutual TLS (mTLS). Requires `ENABLE_TLS=true` (fails closed otherwise unless a custom `FUSEKI_JETTY_CONFIG` is mounted). `need` rejects any client without a trusted client cert. |
 | `TLS_CLIENT_CA_PATH` | *(unset)* | Path to PEM CA cert (`:ro`) | Required for `TLS_CLIENT_AUTH=want\|need` (unless using `TLS_TRUSTSTORE_PATH`). |
 | `TLS_TRUSTSTORE_PATH` | *(unset)* | Path to `.p12` / `.jks` truststore (`:ro`) | Alternative to `TLS_CLIENT_CA_PATH`; requires `TLS_TRUSTSTORE_PASSWORD_FILE` or `TLS_TRUSTSTORE_PASSWORD`. |
 | `TLS_HEALTHCHECK_CERT_PATH` | *(unset)* | Path to PEM client cert (`:ro`) | Used by built-in `HEALTHCHECK` on loopback when `TLS_CLIENT_AUTH=need`. |
 | `TLS_HEALTHCHECK_KEY_PATH` | *(unset)* | Path to PEM client key (`:ro`) | Paired with `TLS_HEALTHCHECK_CERT_PATH`. |
 | `TLS_SNI_HOST_CHECK` | `false` | `true` \| `false` | Keep `false` when connecting via IP / loopback healthcheck / internal proxy hostname; set `true` for strict public SNI enforcement. |
 | `TRUST_PROXY_HEADERS` | `false` | `true` \| `false` | Enables Jetty `ForwardedRequestCustomizer` (`X-Forwarded-Proto/Host/Port/For`). **Only enable when Fuseki is isolated behind a trusted reverse proxy.** |
-| `FUSEKI_JETTY_CONFIG` | `/fuseki/config/jetty.xml` | Path to custom Jetty 12 XML | If this file exists, it completely overrides generated `/fuseki/run/jetty.xml`. |
+| `FUSEKI_JETTY_CONFIG` | `/fuseki/config/jetty.xml` | Path to custom Jetty 12 XML | If this file exists, it completely overrides generated `/fuseki/run/jetty.xml` and transfers transport/mTLS configuration ownership to that XML file. |
 
 ---
 
@@ -192,6 +192,11 @@ openssl x509 -req -in ./tls/client.csr -CA ./tls/ca.crt -CAkey ./tls/ca.key -CAc
 ```
 
 ### 2. `Caddyfile` with Upstream TLS Verification + Client Certificate (`mTLS`)
+
+> **Transport pass-through only (Basic / JWT auth):** This `Caddyfile` authenticates Caddy to Fuseki over mTLS and
+> forwards client `Authorization` headers (`Basic` or `Bearer <JWT>`). It does **not** authenticate end users or strip
+> identity headers—for `AUTH_MODE=proxy-header`, use the identity-asserting gateway recipe in
+> [Enterprise Identity Guide — Walkthrough 3](enterprise-identity.md#walkthrough-3-proxy-injected-identity-headers-azure-easyauth--oauth2-proxy--apim).
 
 ```caddyfile
 https://graph.internal:443 {

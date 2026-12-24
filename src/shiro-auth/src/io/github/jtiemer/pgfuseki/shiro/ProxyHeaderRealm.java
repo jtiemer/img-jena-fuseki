@@ -1,5 +1,6 @@
 package io.github.jtiemer.pgfuseki.shiro;
 
+import java.util.Collection;
 import org.apache.shiro.authc.AuthenticationException;
 import org.apache.shiro.authc.AuthenticationInfo;
 import org.apache.shiro.authc.AuthenticationToken;
@@ -54,10 +55,18 @@ public final class ProxyHeaderRealm extends AuthorizingRealm {
 
     @Override
     protected AuthorizationInfo doGetAuthorizationInfo(PrincipalCollection principals) {
-        AuthenticatedPrincipal principal = principals.oneByType(AuthenticatedPrincipal.class);
-        if (principal == null) {
+        if (principals == null) {
             return null;
         }
-        return roleMapper.buildAuthorizationInfo(principal.getGroups());
+        Collection<?> realmPrincipals = principals.fromRealm(getName());
+        if (realmPrincipals == null || realmPrincipals.isEmpty()) {
+            return null;
+        }
+        for (Object p : realmPrincipals) {
+            if (p instanceof AuthenticatedPrincipal principal) {
+                return roleMapper.buildAuthorizationInfo(principal.getGroups());
+            }
+        }
+        return null;
     }
 }

@@ -19,8 +19,11 @@ set -eu
 : "${AUTH_MODE:=basic}"
 : "${JWT_PRINCIPAL_CLAIM:=sub}"
 : "${JWT_GROUPS_CLAIM:=roles}"
+: "${JWT_AUDIENCE_CLAIM:=aud}"
+: "${JWT_REQUIRED_TOKEN_USE:=}"
 : "${JWT_CLOCK_SKEW_SECONDS:=60}"
 : "${JWT_JWKS_CACHE_TTL_SECONDS:=300}"
+: "${JWT_ALLOW_INSECURE_HTTP_JWKS:=false}"
 : "${PROXY_USER_HEADER:=X-Forwarded-User}"
 : "${PROXY_GROUPS_HEADER:=X-Forwarded-Groups}"
 : "${PROXY_EASYAUTH_HEADER:=X-MS-CLIENT-PRINCIPAL}"
@@ -62,6 +65,14 @@ case "$ALLOW_UNAUTHENTICATED_PROXY_HEADERS" in
   true | false) ;;
   *)
     echo "ERROR: Invalid ALLOW_UNAUTHENTICATED_PROXY_HEADERS='$ALLOW_UNAUTHENTICATED_PROXY_HEADERS' (expected 'true' or 'false')." >&2
+    exit 1
+    ;;
+esac
+
+case "$JWT_ALLOW_INSECURE_HTTP_JWKS" in
+  true | false) ;;
+  *)
+    echo "ERROR: Invalid JWT_ALLOW_INSECURE_HTTP_JWKS='$JWT_ALLOW_INSECURE_HTTP_JWKS' (expected 'true' or 'false')." >&2
     exit 1
     ;;
 esac
@@ -122,9 +133,15 @@ else
         echo "ERROR: AUTH_MODE='$AUTH_MODE' requires TLS_CLIENT_AUTH=need (mTLS), PROXY_AUTH_SHARED_SECRET_FILE/PROXY_AUTH_SHARED_SECRET, or explicit ALLOW_UNAUTHENTICATED_PROXY_HEADERS=true for VLAN-isolated DMZs." >&2
         exit 1
       fi
-      if [ -n "${PROXY_AUTH_SHARED_SECRET_FILE:-}" ] && { [ ! -f "$PROXY_AUTH_SHARED_SECRET_FILE" ] || [ ! -r "$PROXY_AUTH_SHARED_SECRET_FILE" ]; }; then
-        echo "ERROR: PROXY_AUTH_SHARED_SECRET_FILE not found or unreadable: $PROXY_AUTH_SHARED_SECRET_FILE" >&2
-        exit 1
+      if [ -n "${PROXY_AUTH_SHARED_SECRET_FILE:-}" ]; then
+        if [ ! -f "$PROXY_AUTH_SHARED_SECRET_FILE" ] || [ ! -r "$PROXY_AUTH_SHARED_SECRET_FILE" ]; then
+          echo "ERROR: PROXY_AUTH_SHARED_SECRET_FILE not found or unreadable: $PROXY_AUTH_SHARED_SECRET_FILE" >&2
+          exit 1
+        fi
+        if [ -z "$(tr -d '[:space:]' <"$PROXY_AUTH_SHARED_SECRET_FILE")" ]; then
+          echo "ERROR: PROXY_AUTH_SHARED_SECRET_FILE is empty: $PROXY_AUTH_SHARED_SECRET_FILE" >&2
+          exit 1
+        fi
       fi
       REALM_LIST="${REALM_LIST:+$REALM_LIST, }\$proxyRealm"
       ;;
@@ -166,10 +183,13 @@ else
       echo "jwtRealm.jwksUrl = $JWT_JWKS_URL"
       echo "jwtRealm.issuer = $JWT_ISSUER"
       echo "jwtRealm.audience = $JWT_AUDIENCE"
+      echo "jwtRealm.audienceClaim = $JWT_AUDIENCE_CLAIM"
+      [ -n "${JWT_REQUIRED_TOKEN_USE:-}" ] && echo "jwtRealm.requiredTokenUse = $JWT_REQUIRED_TOKEN_USE"
       echo "jwtRealm.principalClaim = $JWT_PRINCIPAL_CLAIM"
       echo "jwtRealm.groupsClaim = $JWT_GROUPS_CLAIM"
       echo "jwtRealm.clockSkewSeconds = $JWT_CLOCK_SKEW_SECONDS"
       echo "jwtRealm.jwksCacheTtlSeconds = $JWT_JWKS_CACHE_TTL_SECONDS"
+      echo "jwtRealm.allowInsecureHttpJwks = $JWT_ALLOW_INSECURE_HTTP_JWKS"
       [ -n "${AUTH_ROLE_MAP_ADMIN:-}" ] && echo "jwtRealm.adminGroups = $AUTH_ROLE_MAP_ADMIN"
       [ -n "${AUTH_ROLE_MAP_WRITE:-}" ] && echo "jwtRealm.writeGroups = $AUTH_ROLE_MAP_WRITE"
       [ -n "${AUTH_ROLE_MAP_READ:-}" ] && echo "jwtRealm.readGroups = $AUTH_ROLE_MAP_READ"
@@ -188,7 +208,7 @@ else
       echo "passwordService = org.apache.shiro.authc.credential.DefaultPasswordService"
       echo "passwordMatcher = org.apache.shiro.authc.credential.PasswordMatcher"
       echo "passwordMatcher.passwordService = \$passwordService"
-      echo "pwRealm = org.apache.shiro.realm.text.IniRealm"
+      echo "pwRealm = io.github.jtiemer.pgfuseki.shiro.IsolatedIniRealm"
       echo "pwRealm.credentialsMatcher = \$passwordMatcher"
       echo "pwRealm.resourcePath = file:$FUSEKI_SHIRO"
     fi
@@ -280,6 +300,11 @@ case "$TLS_CLIENT_AUTH" in
     exit 1
     ;;
 esac
+
+if [ "$TLS_CLIENT_AUTH" != "none" ] && [ "$ENABLE_TLS" != "true" ] && [ ! -f "$FUSEKI_JETTY_CONFIG" ]; then
+  echo "ERROR: TLS_CLIENT_AUTH='$TLS_CLIENT_AUTH' requires ENABLE_TLS=true (or a custom mounted $FUSEKI_JETTY_CONFIG)." >&2
+  exit 1
+fi
 
 case "$TLS_PORT" in
   '' | *[!0-9]*)

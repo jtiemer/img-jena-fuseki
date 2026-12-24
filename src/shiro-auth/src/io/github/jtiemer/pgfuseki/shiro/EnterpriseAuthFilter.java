@@ -14,7 +14,10 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.shiro.authc.AuthenticationException;
 import org.apache.shiro.authc.AuthenticationToken;
@@ -25,10 +28,23 @@ import org.apache.shiro.web.util.WebUtils;
 
 /**
  * Stateless Shiro 2.2.1 AuthenticatingFilter supporting configurable JWT Bearer,
- * proxy-header (standard X-Forwarded-* and Azure EasyAuth X-MS-CLIENT-PRINCIPAL),
- * and hybrid Basic Auth dispatch with fail-closed proxy trust enforcement.
+ * proxy-header (standard X-Forwarded-* and Azure App Service / Container Apps EasyAuth
+ * X-MS-CLIENT-PRINCIPAL), and hybrid Basic Auth dispatch with fail-closed proxy trust enforcement.
  */
 public final class EnterpriseAuthFilter extends AuthenticatingFilter {
+    private static final String MS_CLAIM_NAME = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name";
+    private static final String MS_CLAIM_UPN = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn";
+    private static final String MS_CLAIM_OID = "http://schemas.microsoft.com/identity/claims/objectidentifier";
+    private static final String MS_CLAIM_ROLE = "http://schemas.microsoft.com/ws/2008/06/identity/claims/role";
+    private static final List<String> FALLBACK_NAME_CLAIMS = List.of(
+        MS_CLAIM_NAME,
+        "preferred_username",
+        MS_CLAIM_UPN,
+        "sub",
+        MS_CLAIM_OID,
+        "oid"
+    );
+
     private boolean allowJwt = false;
     private boolean allowProxyHeaders = false;
     private boolean allowBasic = false;
@@ -190,10 +206,9 @@ public final class EnterpriseAuthFilter extends AuthenticatingFilter {
     }
 
     private boolean verifyProxyTrust(HttpServletRequest req) {
-        String expectedSecret = resolveSharedSecret();
-        boolean hasSecret = !expectedSecret.isEmpty();
+        boolean secretConfigured = !sharedSecretFile.isEmpty() || !sharedSecret.isEmpty();
 
-        if (!requireClientCert && !hasSecret && !allowUnauthenticatedProxyHeaders) {
+        if (!requireClientCert && !secretConfigured && !allowUnauthenticatedProxyHeaders) {
             // Fail closed if no trust mechanism was explicitly configured.
             return false;
         }
@@ -203,7 +218,13 @@ public final class EnterpriseAuthFilter extends AuthenticatingFilter {
                 return false;
             }
         }
-        if (hasSecret) {
+        if (secretConfigured) {
+            // Fail closed if configured secret file is missing, unreadable, or empty —
+            // never silently downgrade a configured secret requirement even when mTLS is active.
+            String expectedSecret = resolveSharedSecret();
+            if (expectedSecret == null || expectedSecret.isEmpty()) {
+                return false;
+            }
             String presented = req.getHeader(sharedSecretHeader);
             if (presented == null) {
                 return false;
@@ -221,32 +242,31 @@ public final class EnterpriseAuthFilter extends AuthenticatingFilter {
     private String resolveSharedSecret() {
         if (!sharedSecretFile.isEmpty()) {
             try {
-                return Files.readString(Path.of(sharedSecretFile), StandardCharsets.UTF_8).trim();
+                String content = Files.readString(Path.of(sharedSecretFile), StandardCharsets.UTF_8).trim();
+                return content.isEmpty() ? null : content;
             } catch (Exception exc) {
-                return "";
+                return null;
             }
         }
-        return sharedSecret;
+        return sharedSecret.isEmpty() ? null : sharedSecret;
     }
 
     private AuthenticationToken parseEasyAuthPrincipal(String b64Json) {
         try {
             String json = new String(Base64.getDecoder().decode(b64Json), StandardCharsets.UTF_8);
-            JsonObject obj = JsonParser.parseString(json).getAsJsonObject();
-            String user = obj.has("userDetails") && obj.get("userDetails").isJsonPrimitive()
-                ? obj.get("userDetails").getAsString()
-                : (obj.has("userId") && obj.get("userId").isJsonPrimitive() ? obj.get("userId").getAsString() : "");
-            if (user.isBlank()) {
+            JsonElement parsed = JsonParser.parseString(json);
+            if (!parsed.isJsonObject()) {
                 return null;
             }
+            JsonObject obj = parsed.getAsJsonObject();
+
+            String nameTyp = getPrimitiveString(obj, "name_typ");
+            String roleTyp = getPrimitiveString(obj, "role_typ");
+            String user = "";
             Set<String> groups = new LinkedHashSet<>();
-            if (obj.has("userRoles") && obj.get("userRoles").isJsonArray()) {
-                for (JsonElement el : obj.getAsJsonArray("userRoles")) {
-                    if (el.isJsonPrimitive()) {
-                        groups.add(el.getAsString().trim());
-                    }
-                }
-            }
+
+            // 1. Primary Azure App Service / Container Apps schema: claims[] + name_typ / role_typ.
+            Map<String, String> firstClaimByType = new LinkedHashMap<>();
             if (obj.has("claims") && obj.get("claims").isJsonArray()) {
                 JsonArray claims = obj.getAsJsonArray("claims");
                 for (JsonElement el : claims) {
@@ -254,21 +274,73 @@ public final class EnterpriseAuthFilter extends AuthenticatingFilter {
                         continue;
                     }
                     JsonObject claim = el.getAsJsonObject();
-                    String typ = claim.has("typ") && claim.get("typ").isJsonPrimitive()
-                        ? claim.get("typ").getAsString()
-                        : "";
-                    String val = claim.has("val") && claim.get("val").isJsonPrimitive()
-                        ? claim.get("val").getAsString().trim()
-                        : "";
-                    if (!val.isEmpty() && (easyAuthGroupsClaim.equals(typ) || "groups".equals(typ) || "roles".equals(typ))) {
+                    String typ = getPrimitiveString(claim, "typ");
+                    String val = getPrimitiveString(claim, "val");
+                    if (typ.isEmpty() || val.isEmpty()) {
+                        continue;
+                    }
+                    firstClaimByType.putIfAbsent(typ, val);
+                    if (isEasyAuthRoleClaim(typ, roleTyp)) {
                         groups.add(val);
                     }
                 }
+            }
+
+            if (!nameTyp.isEmpty() && firstClaimByType.containsKey(nameTyp)) {
+                user = firstClaimByType.get(nameTyp);
+            }
+            if (user.isEmpty()) {
+                for (String candidate : FALLBACK_NAME_CLAIMS) {
+                    String found = firstClaimByType.get(candidate);
+                    if (found != null && !found.isEmpty()) {
+                        user = found;
+                        break;
+                    }
+                }
+            }
+
+            // 2. Explicit secondary schema (Azure Static Web Apps / legacy top-level userDetails/userId/userRoles).
+            if (user.isEmpty()) {
+                user = getPrimitiveString(obj, "userDetails");
+            }
+            if (user.isEmpty()) {
+                user = getPrimitiveString(obj, "userId");
+            }
+            if (obj.has("userRoles") && obj.get("userRoles").isJsonArray()) {
+                for (JsonElement el : obj.getAsJsonArray("userRoles")) {
+                    if (el.isJsonPrimitive()) {
+                        String role = el.getAsString().trim();
+                        if (!role.isEmpty()) {
+                            groups.add(role);
+                        }
+                    }
+                }
+            }
+
+            if (user.isBlank()) {
+                return null;
             }
             return new ProxyHeaderToken(user.trim(), groups);
         } catch (Exception exc) {
             return null;
         }
+    }
+
+    private boolean isEasyAuthRoleClaim(String typ, String roleTyp) {
+        if (!roleTyp.isEmpty() && roleTyp.equals(typ)) {
+            return true;
+        }
+        return easyAuthGroupsClaim.equals(typ)
+            || "groups".equals(typ)
+            || "roles".equals(typ)
+            || MS_CLAIM_ROLE.equals(typ);
+    }
+
+    private static String getPrimitiveString(JsonObject obj, String key) {
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) {
+            return "";
+        }
+        return obj.get(key).getAsString().trim();
     }
 
     private void sendUnauthorized(ServletResponse response) {

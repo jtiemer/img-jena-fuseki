@@ -47,13 +47,16 @@ Map IdP group IDs or App Role names (comma-separated) to Fuseki's 4 Shiro roles:
 
 | Variable | Default | Required? | Notes |
 |---|---|---|---|
-| `JWT_JWKS_URL` | *(unset)* | **Yes** | IdP JWKS endpoint (`https://...` or `file:///path` for air-gapped environments). Supports `RS256` and `ES256`; explicitly rejects `alg: none` and `HS256`. |
+| `JWT_JWKS_URL` | *(unset)* | **Yes** | IdP JWKS endpoint (`https://...` or `file:///path` for air-gapped environments; plain `http://` rejected unless `JWT_ALLOW_INSECURE_HTTP_JWKS=true`). Supports `RS256` and `ES256`; explicitly rejects `alg: none`, `HS256`, and `use: enc` keys. |
 | `JWT_ISSUER` | *(unset)* | **Yes** | Exact expected `iss` claim. |
-| `JWT_AUDIENCE` | *(unset)* | **Yes** | Expected `aud` claim (matches string or JSON array `aud`). |
+| `JWT_AUDIENCE` | *(unset)* | **Yes** | Expected audience value matched against `JWT_AUDIENCE_CLAIM` (string or JSON array). |
+| `JWT_AUDIENCE_CLAIM` | `aud` | No | Claim checked against `JWT_AUDIENCE`. Keep `aud` for standard OIDC/Entra ID; set `client_id` for AWS Cognito **access tokens**. |
+| `JWT_REQUIRED_TOKEN_USE` | *(unset)* | No | Optional exact match for `token_use` claim (e.g. `access` or `id` for AWS Cognito). |
 | `JWT_PRINCIPAL_CLAIM` | `sub` | No | Claim used as principal name (falls back to `oid`, then `preferred_username`). |
 | `JWT_GROUPS_CLAIM` | `roles` | No | Claim holding group/role names (array or delimited string). Use `roles` for Entra ID App Roles, `groups` for Security Groups, `cognito:groups` for AWS Cognito. |
 | `JWT_CLOCK_SKEW_SECONDS` | `60` | No | Allowed `exp`/`nbf` clock skew in seconds. |
-| `JWT_JWKS_CACHE_TTL_SECONDS` | `300` | No | JWKS key cache TTL; automatically re-fetches once on unknown `kid` for seamless key rotation. |
+| `JWT_JWKS_CACHE_TTL_SECONDS` | `300` | No | Single-flight JWKS key cache TTL; coalesces concurrent refreshes with bounded failure backoff and 5s unknown-`kid` cooldown. |
+| `JWT_ALLOW_INSECURE_HTTP_JWKS` | `false` | No | Local/test opt-in allowing plain `http://` `JWT_JWKS_URL` (keep `false` in production). |
 
 ### Proxy-Header Mode (`AUTH_MODE=proxy-header` or `proxy-header+basic`)
 
@@ -110,6 +113,9 @@ Object IDs in `AUTH_ROLE_MAP_*`.)*
 
 ## Walkthrough 2: AWS Cognito (`cognito:groups`)
 
+AWS Cognito **access tokens** (recommended for API authentication) carry the App Client ID in `client_id` (not `aud`)
+and set `token_use: "access"`. Configure `JWT_AUDIENCE_CLAIM=client_id` and `JWT_REQUIRED_TOKEN_USE=access`:
+
 ```bash
 REGION="eu-central-1"
 POOL_ID="eu-central-1_XXXXXXXXX"
@@ -125,6 +131,8 @@ podman run -d --name fuseki-dmz \
   -e JWT_JWKS_URL="https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}/.well-known/jwks.json" \
   -e JWT_ISSUER="https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}" \
   -e JWT_AUDIENCE="${APP_CLIENT_ID}" \
+  -e JWT_AUDIENCE_CLAIM="client_id" \
+  -e JWT_REQUIRED_TOKEN_USE="access" \
   -e JWT_GROUPS_CLAIM="cognito:groups" \
   -e AUTH_ROLE_MAP_ADMIN="fuseki-admins" \
   -e AUTH_ROLE_MAP_WRITE="fuseki-writers" \
@@ -134,19 +142,59 @@ podman run -d --name fuseki-dmz \
   ghcr.io/jtiemer/pgfuseki:0.2.0
 ```
 
+*(If validating Cognito **ID tokens** instead of access tokens, leave `JWT_AUDIENCE_CLAIM=aud` and set
+`JWT_REQUIRED_TOKEN_USE=id`.)*
+
 ---
 
 ## Walkthrough 3: Proxy-Injected Identity Headers (Azure EasyAuth / `oauth2-proxy` / APIM)
 
-`AUTH_MODE=proxy-header` **fails closed** unless you configure at least one of:
-1. **mTLS (`TLS_CLIENT_AUTH=need`, Mode C — recommended)**: only your reverse proxy holding a CA-signed client cert can
-   connect.
-2. **Shared proxy secret (`PROXY_AUTH_SHARED_SECRET_FILE`)**: proxy strips any external `X-Proxy-Auth-Secret` header
-   and injects the secret before forwarding.
-3. **VLAN-isolated DMZ opt-in (`ALLOW_UNAUTHENTICATED_PROXY_HEADERS=true`)**: for strictly firewalled VLANs.
+> **CRITICAL SECURITY BOUNDARY:** Backend mTLS (`TLS_CLIENT_AUTH=need`) and `PROXY_AUTH_SHARED_SECRET_FILE` prove
+> **only that the request came from your reverse proxy — NOT that the proxy authenticated the end user.**
+> **Never** pair `AUTH_MODE=proxy-header` with the pass-through Mode C `Caddyfile` from
+> [tls-and-proxy.md](tls-and-proxy.md). Your edge gateway **must** authenticate every caller, **strip all incoming
+> identity headers** (`X-Forwarded-User`, `X-Forwarded-Groups`, `X-MS-CLIENT-PRINCIPAL`, `X-Proxy-Auth-Secret`), and
+> inject verified identity headers itself.
 
-Example with **Mode C mTLS + Caddy** (works with both `X-Forwarded-User`/`X-Forwarded-Groups` and Azure EasyAuth
-`X-MS-CLIENT-PRINCIPAL`):
+`AUTH_MODE=proxy-header` **fails closed** unless you configure at least one backend proxy trust control:
+1. **mTLS (`TLS_CLIENT_AUTH=need`)**: only your auth gateway holding a CA-signed client cert can connect.
+2. **Shared proxy secret (`PROXY_AUTH_SHARED_SECRET_FILE`)**: gateway strips any external `X-Proxy-Auth-Secret` header
+   and injects the secret before forwarding (can be combined with mTLS for defense in depth; fails closed if the file
+   becomes empty or unreadable).
+3. **VLAN-isolated DMZ opt-in (`ALLOW_UNAUTHENTICATED_PROXY_HEADERS=true`)**: for strictly firewalled platforms like
+   Azure App Service / Container Apps EasyAuth sidecars where the platform injects `X-MS-CLIENT-PRINCIPAL` (parsed
+   from `claims[]` using `name_typ`/`role_typ`, with `userDetails` supported as a secondary format).
+
+### Example Identity-Asserting Gateway (`Caddy` + `forward_auth` / `oauth2-proxy` → mTLS Fuseki)
+
+```caddyfile
+https://graph.internal:443 {
+    tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
+
+    # 1. Authenticate caller at the edge via your IdP auth gateway (e.g. oauth2-proxy / Authentik / Authelia).
+    forward_auth oauth2-proxy:4180 {
+        uri /oauth2/auth
+        copy_headers X-Auth-Request-User X-Auth-Request-Groups
+    }
+
+    # 2. Strip unused accepted identity headers (`-Header`) and overwrite the verified headers (`Header value`).
+    #    Note: in Caddy `reverse_proxy`, `header_up Name value` replaces any client-supplied value; do not combine
+    #    `-Name` and `Name value` for the same header in one block.
+    reverse_proxy https://fuseki-dmz:8443 {
+        header_up -Authorization
+        header_up -X-MS-CLIENT-PRINCIPAL
+        header_up X-Proxy-Auth-Secret {$PROXY_AUTH_SHARED_SECRET}
+        header_up X-Forwarded-User {http.request.header.X-Auth-Request-User}
+        header_up X-Forwarded-Groups {http.request.header.X-Auth-Request-Groups}
+        transport http {
+            tls_trust_pool file /etc/caddy/certs/ca.crt
+            tls_client_auth /etc/caddy/certs/client.crt /etc/caddy/certs/client.key
+        }
+    }
+}
+```
+
+And start `pgfuseki` with both mTLS and the shared secret:
 
 ```bash
 podman run -d --name fuseki-dmz \
@@ -161,6 +209,7 @@ podman run -d --name fuseki-dmz \
   -e TLS_CLIENT_CA_PATH=/fuseki/tls/ca.crt \
   -e TRUST_PROXY_HEADERS=true \
   -e AUTH_MODE=proxy-header \
+  -e PROXY_AUTH_SHARED_SECRET_FILE=/fuseki/tls/proxy.secret \
   -e AUTH_ROLE_MAP_ADMIN="Fuseki.Admin" \
   -e AUTH_ROLE_MAP_WRITE="Fuseki.Write" \
   -e AUTH_ROLE_MAP_READ="Fuseki.Read" \
