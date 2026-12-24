@@ -4,6 +4,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -21,12 +24,14 @@ import java.security.spec.ECParameterSpec;
 import java.security.spec.ECPoint;
 import java.security.spec.ECPublicKeySpec;
 import java.security.spec.RSAPublicKeySpec;
+import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.apache.shiro.authc.AuthenticationException;
@@ -40,31 +45,46 @@ import org.apache.shiro.subject.PrincipalCollection;
 
 /**
  * Stateless Apache Shiro 2.2.1 AuthorizingRealm validating RS256/ES256 OIDC/OAuth2 Bearer JWTs
- * against a remote or file-based JWKS endpoint and dynamically mapping IdP groups/roles.
+ * against a remote HTTPS or file-based JWKS endpoint with single-flight coalesced refresh,
+ * failure backoff, bounded response size, and dynamic IdP group-to-role mapping.
  */
 public final class JwtAuthorizingRealm extends AuthorizingRealm {
     private static final Base64.Decoder B64URL = Base64.getUrlDecoder();
+    private static final int MAX_JWKS_BYTES = 1_048_576; // 1 MiB safety cap
+    private static final long UNKNOWN_KID_COOLDOWN_SECONDS = 5L;
 
     private final RoleMapper roleMapper = new RoleMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
         .build();
 
+    private Clock clock = Clock.systemUTC();
+
     private String jwksUrl = "";
     private String issuer = "";
     private String audience = "";
+    private String audienceClaim = "aud";
+    private String requiredTokenUse = "";
     private String principalClaim = "sub";
     private String groupsClaim = "roles";
     private long clockSkewSeconds = 60;
     private long jwksCacheTtlSeconds = 300;
+    private long jwksFailureBackoffSeconds = 10;
+    private boolean allowInsecureHttpJwks = false;
 
     private volatile Map<String, PublicKey> cachedKeys = Collections.emptyMap();
     private volatile long cacheExpiresAtEpochSec = 0L;
-    private volatile long lastRefreshAttemptEpochSec = 0L;
+    private volatile long cacheVersion = 0L;
+    private volatile long nextAllowedRefreshEpochSec = 0L;
 
     public JwtAuthorizingRealm() {
         setAuthenticationTokenClass(BearerToken.class);
         setCachingEnabled(false);
+    }
+
+    /** Package-private clock injection for deterministic unit tests. */
+    void setClock(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     public void setJwksUrl(String jwksUrl) {
@@ -77,6 +97,16 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
 
     public void setAudience(String audience) {
         this.audience = audience == null ? "" : audience.trim();
+    }
+
+    public void setAudienceClaim(String audienceClaim) {
+        if (audienceClaim != null && !audienceClaim.isBlank()) {
+            this.audienceClaim = audienceClaim.trim();
+        }
+    }
+
+    public void setRequiredTokenUse(String requiredTokenUse) {
+        this.requiredTokenUse = requiredTokenUse == null ? "" : requiredTokenUse.trim();
     }
 
     public void setPrincipalClaim(String principalClaim) {
@@ -97,6 +127,14 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
 
     public void setJwksCacheTtlSeconds(long jwksCacheTtlSeconds) {
         this.jwksCacheTtlSeconds = Math.max(5, jwksCacheTtlSeconds);
+    }
+
+    public void setJwksFailureBackoffSeconds(long jwksFailureBackoffSeconds) {
+        this.jwksFailureBackoffSeconds = Math.max(1, jwksFailureBackoffSeconds);
+    }
+
+    public void setAllowInsecureHttpJwks(boolean allowInsecureHttpJwks) {
+        this.allowInsecureHttpJwks = allowInsecureHttpJwks;
     }
 
     public void setAdminGroups(String csv) {
@@ -167,15 +205,23 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
 
     @Override
     protected AuthorizationInfo doGetAuthorizationInfo(PrincipalCollection principals) {
-        AuthenticatedPrincipal principal = principals.oneByType(AuthenticatedPrincipal.class);
-        if (principal == null) {
+        if (principals == null) {
             return null;
         }
-        return roleMapper.buildAuthorizationInfo(principal.getGroups());
+        Collection<?> realmPrincipals = principals.fromRealm(getName());
+        if (realmPrincipals == null || realmPrincipals.isEmpty()) {
+            return null;
+        }
+        for (Object p : realmPrincipals) {
+            if (p instanceof AuthenticatedPrincipal principal) {
+                return roleMapper.buildAuthorizationInfo(principal.getGroups());
+            }
+        }
+        return null;
     }
 
     private void validateClaims(JsonObject payload) {
-        long now = Instant.now().getEpochSecond();
+        long now = clock.instant().getEpochSecond();
         if (!payload.has("exp") || !payload.get("exp").isJsonPrimitive()) {
             throw new AuthenticationException("JWT missing required 'exp' claim");
         }
@@ -196,11 +242,17 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
         if (!issuer.equals(tokIss)) {
             throw new AuthenticationException("JWT issuer mismatch");
         }
+        if (!requiredTokenUse.isEmpty()) {
+            String tokUse = getAsString(payload, "token_use");
+            if (!requiredTokenUse.equals(tokUse)) {
+                throw new AuthenticationException("JWT token_use mismatch (expected '" + requiredTokenUse + "')");
+            }
+        }
         if (audience.isEmpty()) {
             throw new AuthenticationException("JwtAuthorizingRealm audience is not configured");
         }
-        if (!matchesAudience(payload.get("aud"), audience)) {
-            throw new AuthenticationException("JWT audience mismatch");
+        if (!matchesAudience(payload.get(audienceClaim), audience)) {
+            throw new AuthenticationException("JWT audience mismatch on claim '" + audienceClaim + "'");
         }
     }
 
@@ -263,14 +315,15 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
     }
 
     private PublicKey resolveKey(String kid) {
-        long now = Instant.now().getEpochSecond();
+        long now = clock.instant().getEpochSecond();
+        long seenVersion = cacheVersion;
         Map<String, PublicKey> keys = cachedKeys;
         if (now >= cacheExpiresAtEpochSec || keys.isEmpty()) {
-            keys = refreshJwks(now);
+            keys = refreshJwksIfNeeded(seenVersion, false);
         }
         PublicKey found = pickKey(keys, kid);
-        if (found == null && (now - lastRefreshAttemptEpochSec) >= 5) {
-            keys = refreshJwks(now);
+        if (found == null) {
+            keys = refreshJwksIfNeeded(cacheVersion, true);
             found = pickKey(keys, kid);
         }
         return found;
@@ -286,28 +339,62 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
         return null;
     }
 
-    private synchronized Map<String, PublicKey> refreshJwks(long now) {
+    private synchronized Map<String, PublicKey> refreshJwksIfNeeded(long expectedVersion, boolean forUnknownKid) {
+        long now = clock.instant().getEpochSecond();
+        // Another thread already refreshed while we waited on the monitor.
+        if (cacheVersion != expectedVersion) {
+            return cachedKeys;
+        }
+        if (!forUnknownKid && !cachedKeys.isEmpty() && now < cacheExpiresAtEpochSec) {
+            return cachedKeys;
+        }
+        if (now < nextAllowedRefreshEpochSec) {
+            if (!cachedKeys.isEmpty()) {
+                return cachedKeys;
+            }
+            throw new AuthenticationException("JWKS refresh throttled during failure backoff window");
+        }
+        return doRefreshJwks(now);
+    }
+
+    private Map<String, PublicKey> doRefreshJwks(long now) {
         if (jwksUrl.isEmpty()) {
             throw new AuthenticationException("JwtAuthorizingRealm jwksUrl is not configured");
         }
-        lastRefreshAttemptEpochSec = now;
         try {
+            URI uri = URI.create(jwksUrl);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             String body;
-            if (jwksUrl.startsWith("file://")) {
-                body = Files.readString(Path.of(URI.create(jwksUrl)), StandardCharsets.UTF_8);
-            } else {
-                HttpRequest req = HttpRequest.newBuilder(URI.create(jwksUrl))
+            if ("file".equals(scheme)) {
+                Path path = Path.of(uri);
+                long size = Files.size(path);
+                if (size > MAX_JWKS_BYTES) {
+                    throw new AuthenticationException("JWKS file exceeds maximum allowed size (" + MAX_JWKS_BYTES + " bytes)");
+                }
+                body = Files.readString(path, StandardCharsets.UTF_8);
+            } else if ("https".equals(scheme) || ("http".equals(scheme) && allowInsecureHttpJwks)) {
+                HttpRequest req = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofSeconds(10))
                     .GET()
                     .build();
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() != 200) {
-                    throw new AuthenticationException("JWKS endpoint returned HTTP " + resp.statusCode());
+                HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = resp.body()) {
+                    if (resp.statusCode() != 200) {
+                        throw new AuthenticationException("JWKS endpoint returned HTTP " + resp.statusCode());
+                    }
+                    body = readBoundedUtf8(in, MAX_JWKS_BYTES);
                 }
-                body = resp.body();
+            } else {
+                throw new AuthenticationException(
+                    "Disallowed JWKS URL scheme '" + scheme + "' (expected 'https://' or 'file://')"
+                );
             }
-            JsonObject doc = JsonParser.parseString(body).getAsJsonObject();
-            JsonArray arr = doc.getAsJsonArray("keys");
+
+            JsonElement root = JsonParser.parseString(body);
+            if (!root.isJsonObject()) {
+                throw new AuthenticationException("JWKS document root is not a JSON object");
+            }
+            JsonArray arr = root.getAsJsonObject().getAsJsonArray("keys");
             Map<String, PublicKey> parsed = new HashMap<>();
             if (arr != null) {
                 int idx = 0;
@@ -324,19 +411,52 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
                     }
                 }
             }
+            if (parsed.isEmpty()) {
+                nextAllowedRefreshEpochSec = now + jwksFailureBackoffSeconds;
+                throw new AuthenticationException("JWKS document contained zero usable RS256/ES256 verification keys");
+            }
             cachedKeys = Collections.unmodifiableMap(parsed);
             cacheExpiresAtEpochSec = now + jwksCacheTtlSeconds;
+            nextAllowedRefreshEpochSec = now + UNKNOWN_KID_COOLDOWN_SECONDS;
+            cacheVersion++;
             return cachedKeys;
         } catch (AuthenticationException exc) {
+            if (nextAllowedRefreshEpochSec <= now) {
+                nextAllowedRefreshEpochSec = now + jwksFailureBackoffSeconds;
+            }
             throw exc;
         } catch (Exception exc) {
+            nextAllowedRefreshEpochSec = now + jwksFailureBackoffSeconds;
             throw new AuthenticationException("Failed to fetch/parse JWKS from " + jwksUrl + ": " + exc.getMessage(), exc);
         }
     }
 
+    private static String readBoundedUtf8(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new AuthenticationException("JWKS response exceeds maximum allowed size (" + maxBytes + " bytes)");
+            }
+            baos.write(buf, 0, read);
+        }
+        return baos.toString(StandardCharsets.UTF_8);
+    }
+
     private static PublicKey parseJwk(JsonObject jwk) throws Exception {
+        String use = getAsString(jwk, "use");
+        if (use != null && !use.isBlank() && !"sig".equals(use)) {
+            return null;
+        }
         String kty = getAsString(jwk, "kty");
+        String jwkAlg = getAsString(jwk, "alg");
         if ("RSA".equals(kty)) {
+            if (jwkAlg != null && !jwkAlg.isBlank() && !"RS256".equals(jwkAlg)) {
+                return null;
+            }
             String nStr = getAsString(jwk, "n");
             String eStr = getAsString(jwk, "e");
             if (nStr == null || eStr == null) {
@@ -347,6 +467,9 @@ public final class JwtAuthorizingRealm extends AuthorizingRealm {
             return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(n, e));
         }
         if ("EC".equals(kty) && "P-256".equals(getAsString(jwk, "crv"))) {
+            if (jwkAlg != null && !jwkAlg.isBlank() && !"ES256".equals(jwkAlg)) {
+                return null;
+            }
             String xStr = getAsString(jwk, "x");
             String yStr = getAsString(jwk, "y");
             if (xStr == null || yStr == null) {

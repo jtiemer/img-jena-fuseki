@@ -46,6 +46,28 @@ def test_mode_a_native_tls_pkcs12_pem_healthcheck_and_guards(runtime: str, test_
     assert bad_run.returncode != 0
     assert "ENABLE_TLS=true requires" in (bad_run.stdout + bad_run.stderr)
 
+    # 1b. Fail-closed startup guard (#171): TLS_CLIENT_AUTH=need|want without ENABLE_TLS=true exits non-zero.
+    for mode in ("need", "want"):
+        bad_mtls = run_cmd(
+            [
+                runtime,
+                "run",
+                "--rm",
+                *labels,
+                "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
+                "ENABLE_TLS=false",
+                "-e",
+                f"TLS_CLIENT_AUTH={mode}",
+                test_image,
+            ],
+            check=False,
+            capture=True,
+        )
+        assert bad_mtls.returncode != 0
+        assert "requires ENABLE_TLS=true" in (bad_mtls.stdout + bad_mtls.stderr)
+
     # 2. Native HTTPS using PKCS12 keystore + password file (with XML special chars &<1>!).
     cname_p12 = f"pgfuseki-it-tls-p12-{suffix}"
     https_port = find_free_port(DEFAULT_HOST, 8450)

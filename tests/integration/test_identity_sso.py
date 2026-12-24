@@ -13,6 +13,7 @@ import pytest
 
 from ephemeral import ephemeral_label_args, teardown_ephemeral
 from integration.helpers import (
+    ADMIN_AUTH,
     BACKUP_USER_AUTH,
     generate_ephemeral_pki,
     generate_rsa_jwks_and_signer,
@@ -205,11 +206,55 @@ https://:8443 {{
             == 403
         )
 
-        # 2. Hybrid mode: local backup_user Basic Auth works on /default/get and is denied on /default/query.
+        # 2. Hybrid mode: local Basic Auth works AND external "admin" subject MUST NOT inherit local roles (#167).
         assert https_request(proxy_url, "GET", "/default/get", ca_bundle=pki["ca_crt"], auth=BACKUP_USER_AUTH)[0] == 200
         assert (
             https_request(
                 proxy_url, "GET", "/default/query?query=ASK%20%7B%7D", ca_bundle=pki["ca_crt"], auth=BACKUP_USER_AUTH
+            )[0]
+            == 403
+        )
+        assert https_request(proxy_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], auth=ADMIN_AUTH)[0] == 200
+        # External JWT subject="admin" with zero mapped roles -> 403 (must NOT inherit local shiro.ini admin!).
+        assert (
+            https_request(proxy_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=_bearer("admin", []))[0]
+            == 403
+        )
+        assert (
+            https_request(
+                proxy_url,
+                "GET",
+                "/default/query?query=ASK%20%7B%7D",
+                ca_bundle=pki["ca_crt"],
+                headers=_bearer("admin", []),
+            )[0]
+            == 403
+        )
+        # External JWT subject="admin" with only Fuseki.Read -> allowed query, denied /$/server and /update.
+        assert (
+            https_request(
+                proxy_url,
+                "GET",
+                "/default/query?query=ASK%20%7B%7D",
+                ca_bundle=pki["ca_crt"],
+                headers=_bearer("admin", ["Fuseki.Read"]),
+            )[0]
+            == 200
+        )
+        assert (
+            https_request(
+                proxy_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=_bearer("admin", ["Fuseki.Read"])
+            )[0]
+            == 403
+        )
+        assert (
+            https_request(
+                proxy_url,
+                "POST",
+                "/default/update",
+                ca_bundle=pki["ca_crt"],
+                body=upd,
+                headers=upd_hdr | _bearer("admin", ["Fuseki.Read"]),
             )[0]
             == 403
         )
@@ -296,11 +341,11 @@ https://:8443 {{
 def test_enterprise_proxy_header_auth_mtls_and_forged_header_rejection(
     runtime: str, test_image: str, caddy_image: str, tmp_path: Path
 ) -> None:
-    """Verify proxy-header auth (X-Forwarded-* & Azure EasyAuth) with mTLS, shared secret, and fail-closed guards."""
+    """Verify edge-authenticating Caddy gateway, header stripping, hybrid isolation, EasyAuth claims, and guards."""
     suffix = uuid.uuid4().hex[:8]
     labels = ephemeral_label_args()
 
-    # 1. Fail-closed startup guard: AUTH_MODE=proxy-header without mTLS/secret/explicit VLAN opt-in exits non-zero.
+    # 1. Fail-closed startup guards: missing trust mechanism and empty shared-secret file exit non-zero.
     bad = run_cmd(
         [runtime, "run", "--rm", *labels, "-e", "AUTH_MODE=proxy-header", test_image],
         check=False,
@@ -309,18 +354,78 @@ def test_enterprise_proxy_header_auth_mtls_and_forged_header_rejection(
     assert bad.returncode != 0
     assert "ALLOW_UNAUTHENTICATED_PROXY_HEADERS=true" in (bad.stdout + bad.stderr)
 
-    # 2. Mode C mTLS + shared secret + EasyAuth & X-Forwarded-User/Groups behind Caddy!
+    empty_secret_dir = tmp_path / "empty-secret"
+    empty_secret_dir.mkdir(mode=0o755)
+    empty_secret_file = empty_secret_dir / "proxy.secret"
+    empty_secret_file.write_text("   \n", encoding="utf-8")
+    empty_secret_file.chmod(0o644)
+    bad_empty = run_cmd(
+        [
+            runtime,
+            "run",
+            "--rm",
+            *labels,
+            "-e",
+            "AUTH_MODE=proxy-header",
+            "-e",
+            "PROXY_AUTH_SHARED_SECRET_FILE=/fuseki/sec/proxy.secret",
+            "-v",
+            f"{empty_secret_dir}:/fuseki/sec:ro",
+            test_image,
+        ],
+        check=False,
+        capture=True,
+    )
+    assert bad_empty.returncode != 0
+    assert "PROXY_AUTH_SHARED_SECRET_FILE is empty" in (bad_empty.stdout + bad_empty.stderr)
+
+    # 2. Identity-asserting Caddy gateway (mTLS + shared secret) in front of proxy-header+basic Fuseki.
+    # The test client NEVER possesses the proxy shared secret or client certificate.
     edge_net = f"pgfuseki-it-edgeph-{suffix}"
     dmz_net = f"pgfuseki-it-dmzph-{suffix}"
     fuseki_cname = f"pgfuseki-it-ph-db-{suffix}"
     caddy_cname = f"pgfuseki-it-ph-caddy-{suffix}"
-    proxy_port = find_free_port(DEFAULT_HOST, 8500)
+    gw_port = find_free_port(DEFAULT_HOST, 8500)
+    easyauth_port = find_free_port(DEFAULT_HOST, gw_port + 1)
+    passthrough_port = find_free_port(DEFAULT_HOST, easyauth_port + 1)
 
     pki = generate_ephemeral_pki(tmp_path / "pki", server_dns_names=(fuseki_cname,))
     secret_file = pki["ca_crt"].parent / "proxy.secret"
     secret_file.write_text("dmz-shared-secret-value\n", encoding="utf-8")
     secret_file.chmod(0o644)
 
+    # Generate bcrypt hash via the pinned Caddy image for edge basic_auth.
+    edge_pass = "edge-gateway-pass"
+    edge_hash = run_cmd(
+        [runtime, "run", "--rm", *labels, caddy_image, "caddy", "hash-password", "--plaintext", edge_pass],
+        capture=True,
+    ).stdout.strip()
+
+    # Real Azure App Service / Container Apps claims-only X-MS-CLIENT-PRINCIPAL (NO top-level userDetails!).
+    easy_auth_payload = base64.b64encode(
+        json.dumps(
+            {
+                "auth_typ": "aad",
+                "name_typ": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+                "role_typ": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role",
+                "claims": [
+                    {
+                        "typ": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+                        "val": "alice@corp.example",
+                    },
+                    {
+                        "typ": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role",
+                        "val": "Fuseki.Admin",
+                    },
+                ],
+            }
+        ).encode("utf-8")
+    ).decode("ascii")
+
+    # Three distinct Caddy listeners:
+    # - :8443: edge-authenticating gateway (strips incoming identity/secret headers, injects verified X-Forwarded-*)
+    # - :8444: edge-authenticating EasyAuth gateway (strips incoming headers, injects claims-only X-MS-CLIENT-PRINCIPAL)
+    # - :8445: mTLS pass-through WITHOUT shared secret (proves missing secret is rejected AND local Basic Auth works)
     caddyfile = tmp_path / "Caddyfile"
     caddyfile.write_text(
         f"""{{
@@ -328,6 +433,61 @@ def test_enterprise_proxy_header_auth_mtls_and_forged_header_rejection(
     admin off
 }}
 https://:8443 {{
+    tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
+    handle /$/ping {{
+        reverse_proxy https://{fuseki_cname}:8443 {{
+            transport http {{
+                tls_trust_pool file /etc/caddy/certs/ca.crt
+                tls_client_auth /etc/caddy/certs/client.crt /etc/caddy/certs/client.key
+            }}
+        }}
+    }}
+    handle {{
+        route {{
+            basic_auth {{
+                alice {edge_hash}
+                carol {edge_hash}
+                mallory {edge_hash}
+                admin {edge_hash}
+            }}
+            map {{http.auth.user.id}} {{edge_groups}} {{
+                alice   Fuseki.Admin
+                carol   Fuseki.Read
+                mallory Unmapped
+                admin   Unmapped
+            }}
+            reverse_proxy https://{fuseki_cname}:8443 {{
+                header_up -Authorization
+                header_up -X-MS-CLIENT-PRINCIPAL
+                header_up X-Proxy-Auth-Secret "dmz-shared-secret-value"
+                header_up X-Forwarded-User {{http.auth.user.id}}
+                header_up X-Forwarded-Groups {{edge_groups}}
+                transport http {{
+                    tls_trust_pool file /etc/caddy/certs/ca.crt
+                    tls_client_auth /etc/caddy/certs/client.crt /etc/caddy/certs/client.key
+                }}
+            }}
+        }}
+    }}
+}}
+https://:8444 {{
+    tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
+    basic_auth {{
+        alice {edge_hash}
+    }}
+    reverse_proxy https://{fuseki_cname}:8443 {{
+        header_up -Authorization
+        header_up -X-Forwarded-User
+        header_up -X-Forwarded-Groups
+        header_up X-Proxy-Auth-Secret "dmz-shared-secret-value"
+        header_up X-MS-CLIENT-PRINCIPAL "{easy_auth_payload}"
+        transport http {{
+            tls_trust_pool file /etc/caddy/certs/ca.crt
+            tls_client_auth /etc/caddy/certs/client.crt /etc/caddy/certs/client.key
+        }}
+    }}
+}}
+https://:8445 {{
     tls /etc/caddy/certs/proxy.crt /etc/caddy/certs/proxy.key
     reverse_proxy https://{fuseki_cname}:8443 {{
         transport http {{
@@ -360,6 +520,8 @@ https://:8443 {{
                 "--tmpfs",
                 "/tmp:mode=1777",
                 "-e",
+                "ALLOW_DEFAULT_CREDENTIALS=true",
+                "-e",
                 "ENABLE_TLS=true",
                 "-e",
                 "TLS_CERT_PATH=/fuseki/tls/server.crt",
@@ -372,7 +534,7 @@ https://:8443 {{
                 "-e",
                 "TRUST_PROXY_HEADERS=true",
                 "-e",
-                "AUTH_MODE=proxy-header",
+                "AUTH_MODE=proxy-header+basic",
                 "-e",
                 "PROXY_AUTH_SHARED_SECRET_FILE=/fuseki/tls/proxy.secret",
                 "-e",
@@ -396,7 +558,11 @@ https://:8443 {{
                 "--network",
                 edge_net,
                 "-p",
-                f"127.0.0.1:{proxy_port}:8443",
+                f"127.0.0.1:{gw_port}:8443",
+                "-p",
+                f"127.0.0.1:{easyauth_port}:8444",
+                "-p",
+                f"127.0.0.1:{passthrough_port}:8445",
                 "-v",
                 f"{caddyfile}:/etc/caddy/Caddyfile:ro",
                 "-v",
@@ -407,66 +573,87 @@ https://:8443 {{
         )
         run_cmd([runtime, "network", "connect", dmz_net, caddy_cname], capture=True)
 
-        proxy_url = f"https://127.0.0.1:{proxy_port}"
-        wait_for_https_ping(proxy_url, pki["ca_crt"])
+        gw_url = f"https://127.0.0.1:{gw_port}"
+        easyauth_url = f"https://127.0.0.1:{easyauth_port}"
+        passthrough_url = f"https://127.0.0.1:{passthrough_port}"
+        wait_for_https_ping(gw_url, pki["ca_crt"])
 
-        # Forged identity headers WITHOUT valid shared secret -> 401 Unauthorized!
-        forged_hdr = {"X-Forwarded-User": "attacker", "X-Forwarded-Groups": "Fuseki.Admin"}
-        assert https_request(proxy_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=forged_hdr)[0] == 401
+        # A. Unauthenticated edge caller forging X-Forwarded-* AND X-MS-CLIENT-PRINCIPAL -> 401!
+        forged_all = {
+            "X-Forwarded-User": "admin",
+            "X-Forwarded-Groups": "Fuseki.Admin",
+            "X-MS-CLIENT-PRINCIPAL": easy_auth_payload,
+        }
+        assert https_request(gw_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=forged_all)[0] == 401
 
-        # Valid mTLS + shared secret + X-Forwarded-User/Groups -> dynamic RBAC enforced!
-        sec_hdr = {"X-Proxy-Auth-Secret": "dmz-shared-secret-value"}
+        # B. Authenticated low-privilege caller (carol -> Fuseki.Read) forging admin headers -> stripped by Caddy!
         assert (
             https_request(
-                proxy_url,
+                gw_url,
                 "GET",
                 "/default/query?query=ASK%20%7B%7D",
                 ca_bundle=pki["ca_crt"],
-                headers=sec_hdr | {"X-Forwarded-User": "carol", "X-Forwarded-Groups": "Fuseki.Read"},
+                auth=("carol", edge_pass),
+                headers=forged_all,
             )[0]
             == 200
         )
         assert (
             https_request(
-                proxy_url,
+                gw_url,
                 "GET",
                 "/$/server",
                 ca_bundle=pki["ca_crt"],
-                headers=sec_hdr | {"X-Forwarded-User": "carol", "X-Forwarded-Groups": "Fuseki.Read"},
-            )[0]
-            == 403
-        )
-        assert (
-            https_request(
-                proxy_url,
-                "GET",
-                "/default/query?query=ASK%20%7B%7D",
-                ca_bundle=pki["ca_crt"],
-                headers=sec_hdr | {"X-Forwarded-User": "mallory", "X-Forwarded-Groups": "Unmapped"},
+                auth=("carol", edge_pass),
+                headers=forged_all,
             )[0]
             == 403
         )
 
-        # Azure App Service / Container Apps EasyAuth X-MS-CLIENT-PRINCIPAL base64 JSON!
-        easy_auth_payload = base64.b64encode(
-            json.dumps(
-                {
-                    "auth_typ": "aad",
-                    "userDetails": "alice@corp.example",
-                    "claims": [{"typ": "roles", "val": "Fuseki.Admin"}],
-                }
-            ).encode("utf-8")
-        ).decode("ascii")
+        # C. Authenticated unmapped caller (mallory) forging admin headers -> 403!
         assert (
             https_request(
-                proxy_url,
+                gw_url,
                 "GET",
-                "/$/server",
+                "/default/query?query=ASK%20%7B%7D",
                 ca_bundle=pki["ca_crt"],
-                headers=sec_hdr | {"X-MS-CLIENT-PRINCIPAL": easy_auth_payload},
+                auth=("mallory", edge_pass),
+                headers=forged_all,
             )[0]
+            == 403
+        )
+
+        # D. Hybrid collision (#167): external proxy subject "admin" with unmapped groups MUST NOT inherit local admin!
+        assert (
+            https_request(
+                gw_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], auth=("admin", edge_pass), headers=forged_all
+            )[0]
+            == 403
+        )
+        assert (
+            https_request(
+                gw_url,
+                "GET",
+                "/default/query?query=ASK%20%7B%7D",
+                ca_bundle=pki["ca_crt"],
+                auth=("admin", edge_pass),
+            )[0]
+            == 403
+        )
+
+        # E. Legitimate gateway admin (alice -> Fuseki.Admin) -> 200!
+        assert https_request(gw_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], auth=("alice", edge_pass))[0] == 200
+
+        # F. Real Azure App Service claims-only EasyAuth (NO userDetails) injected by gateway -> 200!
+        assert https_request(easyauth_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=forged_all)[0] == 401
+        assert (
+            https_request(easyauth_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], auth=("alice", edge_pass))[0]
             == 200
         )
+
+        # G. Pass-through without shared secret: forged headers rejected (401), genuine local Basic Auth admin works!
+        assert https_request(passthrough_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], headers=forged_all)[0] == 401
+        assert https_request(passthrough_url, "GET", "/$/server", ca_bundle=pki["ca_crt"], auth=ADMIN_AUTH)[0] == 200
     finally:
         teardown_ephemeral(runtime, container=caddy_cname)
         teardown_ephemeral(runtime, container=fuseki_cname)
