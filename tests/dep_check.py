@@ -2,8 +2,10 @@
 
 import importlib.metadata
 import os
+import re
+import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from packaging.requirements import Requirement
@@ -270,3 +272,69 @@ def check_caddy_version_warning(
             f"consider pulling docker.io/library/caddy:{pinned_version}."
         )
     return None
+
+
+_STABLE_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+
+def resolve_previous_release_image(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    existing_tags: Iterable[str] | None = None,
+    current_version: str | None = None,
+    is_exact_release: bool | None = None,
+    image_repo: str = "ghcr.io/jtiemer/pgfuseki",
+) -> tuple[str | None, str | None]:
+    """Resolve `(image_ref, version)` for the previous released pgfuseki image (#187).
+
+    Priority:
+    1. Explicit `PGFUSEKI_UPGRADE_FROM_IMAGE` override.
+    2. Highest stable `vX.Y.Z` git tag strictly below `current_version` when building an exact
+       release tag, or `<= current_version` when testing unreleased commits after the latest tag.
+    """
+    eff_env = os.environ if env is None else env
+    override = eff_env.get("PGFUSEKI_UPGRADE_FROM_IMAGE", "").strip()
+    if override:
+        return override, None
+
+    from perfectly_good_fuseki.version import has_exact_release_tag, read_project_version
+
+    cur_ver_str = current_version if current_version is not None else read_project_version(repo_root)
+    cur_match = re.match(r"^(\d+)\.(\d+)\.(\d+)", cur_ver_str.strip())
+    cur_tuple = (int(cur_match.group(1)), int(cur_match.group(2)), int(cur_match.group(3))) if cur_match else None
+
+    exact_release = is_exact_release if is_exact_release is not None else has_exact_release_tag(repo_root, cur_ver_str)
+
+    if existing_tags is None:
+        res = subprocess.run(
+            ["git", "tag", "-l", "v*"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5.0,
+        )
+        tags_iter: Iterable[str] = res.stdout.splitlines() if res.returncode == 0 else ()
+    else:
+        tags_iter = existing_tags
+
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    for raw_tag in tags_iter:
+        m = _STABLE_TAG_RE.fullmatch(raw_tag.strip())
+        if not m:
+            continue
+        ver_tuple = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if cur_tuple is not None:
+            if exact_release and ver_tuple >= cur_tuple:
+                continue
+            if not exact_release and ver_tuple > cur_tuple:
+                continue
+        candidates.append((ver_tuple, f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}"))
+
+    if not candidates:
+        return None, None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    prev_ver = candidates[0][1]
+    return f"{image_repo}:{prev_ver}", prev_ver

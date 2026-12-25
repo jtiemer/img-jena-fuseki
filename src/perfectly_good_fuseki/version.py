@@ -154,6 +154,7 @@ def is_clean_worktree(repo_root: Path) -> bool:
         "--",
         "Dockerfile",
         "entrypoint.sh",
+        "lib",
         "config",
         "certs",
     )

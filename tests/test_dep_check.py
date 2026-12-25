@@ -6,6 +6,7 @@ from dep_check import (
     check_moto_version_warning,
     check_python_test_dependencies,
     resolve_moto_image_ref,
+    resolve_previous_release_image,
 )
 
 
@@ -89,3 +90,41 @@ def test_moto_image_resolution_and_version_warnings(tmp_path: Path) -> None:
 
     missing_warn = check_moto_version_warning(None, pinned_version="5.2.7")
     assert missing_warn is not None and "Could not determine Moto version" in missing_warn
+
+
+def test_resolve_previous_release_image(tmp_path: Path) -> None:
+    # Explicit env override wins.
+    ref, ver = resolve_previous_release_image(
+        tmp_path,
+        env={"PGFUSEKI_UPGRADE_FROM_IMAGE": "localhost/pgfuseki:0.2.0"},
+    )
+    assert ref == "localhost/pgfuseki:0.2.0" and ver is None
+
+    # Exact release build (v0.3.0) picks strictly lower stable tag (0.2.0), ignoring prereleases.
+    ref_rel, ver_rel = resolve_previous_release_image(
+        tmp_path,
+        env={},
+        existing_tags=["v0.1.10", "v0.2.0", "v0.3.0-rc.1", "v0.3.0"],
+        current_version="0.3.0",
+        is_exact_release=True,
+    )
+    assert ref_rel == "ghcr.io/jtiemer/pgfuseki:0.2.0" and ver_rel == "0.2.0"
+
+    # Unreleased dev commits after v0.3.0 pick latest published release (0.3.0).
+    ref_dev, ver_dev = resolve_previous_release_image(
+        tmp_path,
+        env={},
+        existing_tags=["v0.1.10", "v0.2.0", "v0.3.0"],
+        current_version="0.3.0",
+        is_exact_release=False,
+    )
+    assert ref_dev == "ghcr.io/jtiemer/pgfuseki:0.3.0" and ver_dev == "0.3.0"
+
+    # No eligible prior tags -> (None, None).
+    assert resolve_previous_release_image(
+        tmp_path,
+        env={},
+        existing_tags=["v0.1.0-alpha.1"],
+        current_version="0.1.0",
+        is_exact_release=True,
+    ) == (None, None)

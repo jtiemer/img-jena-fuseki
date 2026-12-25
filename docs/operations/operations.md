@@ -202,6 +202,23 @@ protect:
    access) required to decrypt client-side encrypted backups.
 4. **Pinned runtime artifact**: the exact `ghcr.io/jtiemer/pgfuseki:<version>@sha256:...` digest deployed in production.
 
+## Upgrades & Rollback Policy
+
+- **In-place upgrades (patch and compatible minor releases)**: stop the running `pgfuseki` container cleanly (so
+  TDB2 releases `tdb.lock` and flushes its journal), update the container image tag/digest, and start the new image
+  against the same persistent `/fuseki/data` volume. Release builds are gated by an automated persistent-volume upgrade
+  compatibility test (`tests/integration/test_upgrade_compat.py`, runnable locally via
+  `PGFUSEKI_RUN_UPGRADE_TEST=true pytest -m upgrade -v`) that seeds data with the previous released image and verifies
+  SPARQL, Lucene fulltext search, Shiro RBAC, and streaming backups after upgrading.
+- **When backup + cold restore is required**:
+  - **Downgrades** to an older `pgfuseki` / Apache Jena / Lucene version: never mount an upgraded `/fuseki/data`
+    volume onto an older release in place — Lucene codec versions and TDB2 internals are not backward-compatible.
+    Always take a pre-upgrade `pgfuseki data backup`, and roll back by restoring onto a fresh `/fuseki/data` volume
+    with `pgfuseki data restore --mode cold`.
+  - **Major Apache Jena or Lucene format changes**: take a verified `pgfuseki data backup` before upgrading and use
+    `pgfuseki data restore --mode cold` into a clean volume if release notes indicate an incompatible index or store
+    format change.
+
 ## Authentication & Authorization
 
 `config/shiro.ini` defines users, roles, and URL rules:

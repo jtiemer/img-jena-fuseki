@@ -32,7 +32,11 @@ def test_caddy_dep_check_resolution_and_warnings(tmp_path: Path) -> None:
 def test_dockerfile_and_entrypoint_declare_tls_mtls_and_proxy_contract() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
-    entrypoint = (repo_root / "entrypoint.sh").read_text(encoding="utf-8")
+    entrypoint = (
+        (repo_root / "entrypoint.sh").read_text(encoding="utf-8")
+        + "\n"
+        + (repo_root / "lib" / "tls.sh").read_text(encoding="utf-8")
+    )
 
     assert "openssl" in dockerfile
     assert "EXPOSE 3030 8443" in dockerfile

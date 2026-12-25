@@ -22,7 +22,11 @@ def test_shiro_auth_java_sources_and_dockerfile_build_contract() -> None:
     assert "COPY src/shiro-auth /tmp/shiro-auth-src" in dockerfile
     assert "pgfuseki-shiro-auth.jar" in dockerfile
 
-    entrypoint = (repo_root / "entrypoint.sh").read_text(encoding="utf-8")
+    entrypoint = (
+        (repo_root / "entrypoint.sh").read_text(encoding="utf-8")
+        + "\n"
+        + (repo_root / "lib" / "auth.sh").read_text(encoding="utf-8")
+    )
     for token in (
         "AUTH_MODE:=basic",
         "basic | jwt | proxy-header | jwt+basic | proxy-header+basic",
